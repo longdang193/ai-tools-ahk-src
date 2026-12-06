@@ -316,10 +316,10 @@ HandleResponse(data, mode, promptName, input, provider := "openai") {
         LogDebug "data ->`n" data
 
         try {
-            var := Jxon_Load(&data)
+            var := LoadJsonResponse(data)
         } catch as e {
             LogDebug "Error: Failed to parse API response JSON: " e.Message
-            MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nResponse: " SubStr(data, 1, 200), , 16
+            MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message "`n`nResponse: " SubStr(data, 1, 300), , 16
             return
         }
 
@@ -491,6 +491,110 @@ HandleResponse(data, mode, promptName, input, provider := "openai") {
         _oldClipboard := ""
         RestoreCursor()
     }
+}
+
+;# Parse JSON more defensively for proxy/model quirks
+LoadJsonResponse(data) {
+    raw := Trim(data, " `t`r`n")
+
+    ; Remove BOM if present
+    if (SubStr(raw, 1, 1) = Chr(0xFEFF)) {
+        raw := SubStr(raw, 2)
+    }
+
+    try {
+        return Jxon_Load(&raw)
+    } catch as firstError {
+        ; If the transport added extra text before/after JSON, try to trim to the outer JSON object.
+        trimmed := TrimToOuterJson(raw)
+        if (trimmed != "") {
+            try {
+                return Jxon_Load(&trimmed)
+            } catch {
+                raw := trimmed
+            }
+        }
+
+        ; If the model/proxy emitted raw control characters inside JSON strings,
+        ; normalize them and try once more.
+        repaired := EscapeJsonControlChars(raw)
+        if (repaired != raw) {
+            try {
+                return Jxon_Load(&repaired)
+            } catch {
+                raw := repaired
+            }
+        }
+
+        throw firstError
+    }
+}
+
+;# Best-effort trim to a single top-level JSON object/array
+TrimToOuterJson(text) {
+    firstObj := InStr(text, "{")
+    lastObj := InStr(text, "}",, -1)
+    if (firstObj && lastObj && lastObj > firstObj)
+        return SubStr(text, firstObj, lastObj - firstObj + 1)
+
+    firstArr := InStr(text, "[")
+    lastArr := InStr(text, "]",, -1)
+    if (firstArr && lastArr && lastArr > firstArr)
+        return SubStr(text, firstArr, lastArr - firstArr + 1)
+
+    return ""
+}
+
+;# Escape raw control characters that appear inside JSON strings
+EscapeJsonControlChars(text) {
+    output := ""
+    inString := false
+    escapeNext := false
+
+    Loop StrLen(text) {
+        ch := SubStr(text, A_Index, 1)
+
+        if (inString) {
+            if (escapeNext) {
+                output .= ch
+                escapeNext := false
+                continue
+            }
+
+            if (ch = "\") {
+                output .= ch
+                escapeNext := true
+                continue
+            }
+
+            if (ch = '"') {
+                inString := false
+                output .= ch
+                continue
+            }
+
+            if (ch = "`r") {
+                output .= "\r"
+                continue
+            }
+
+            if (ch = "`n") {
+                output .= "\n"
+                continue
+            }
+
+            if (ch = "`t") {
+                output .= "\t"
+                continue
+            }
+        } else if (ch = '"') {
+            inString := true
+        }
+
+        output .= ch
+    }
+
+    return output
 }
 
 ;# Main prompt handler - orchestrates the entire flow
