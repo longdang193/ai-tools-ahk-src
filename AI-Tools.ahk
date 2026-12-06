@@ -35,7 +35,7 @@ CLIPBOARD_WAIT_SHORT := 1           ; seconds - for quick clipboard operations
 CLIPBOARD_WAIT_LONG := 2            ; seconds - for reliable clipboard capture
 SLEEP_AFTER_SELECTION := 50         ; ms - delay after text selection
 SLEEP_AFTER_CLIPBOARD := 50         ; ms - delay after clipboard operations
-SLEEP_BEFORE_RESTORE := 500         ; ms - delay before restoring clipboard
+SLEEP_BEFORE_RESTORE := 500         ; ms - paste-consumption window
 TOOLTIP_CLEAR_DELAY := 2000         ; ms - auto-clear tooltip after this time
 WAIT_TOOLTIP_UPDATE_INTERVAL := 500 ; ms - update frequency for wait tooltip
 SETTINGS_CHECK_INTERVAL := 30000    ; ms - poll interval for settings file changes
@@ -158,9 +158,7 @@ try {
     hotkey1 := GetSetting("settings", "hotkey_1")
     if (hotkey1 != "") {
         try {
-            HotKey hotkey1, (*) => (
-                SelectText()
-                PromptHandler(GetSetting("settings", "hotkey_1_prompt")))
+            HotKey hotkey1, RunAutoPrompt
         } catch as e {
             MsgBox("Error setting hotkey_1 '" hotkey1 "': " e.Message, , MSGBOX_ERROR)
         }
@@ -173,9 +171,7 @@ try {
     hotkey2 := GetSetting("settings", "hotkey_2")
     if (hotkey2 != "") {
         try {
-            HotKey hotkey2, (*) => (
-                SelectText()
-                ShowPopupMenu())
+            HotKey hotkey2, RunPopupMenuWithSelection
         } catch as e {
             MsgBox("Error setting hotkey_2 '" hotkey2 "': " e.Message, , MSGBOX_ERROR)
         }
@@ -188,12 +184,40 @@ try {
     menuHotkey := GetSetting("settings", "menu_hotkey")
     if (menuHotkey != "") {
         try {
-            HotKey menuHotkey, (*) => (
-                ShowPopupMenu())
+            HotKey menuHotkey, RunPopupMenu
         } catch as e {
             MsgBox("Error setting menu_hotkey '" menuHotkey "': " e.Message, , MSGBOX_ERROR)
         }
     }
 } catch as e {
     MsgBox("Error reading menu_hotkey setting: " e.Message, , MSGBOX_ERROR)
+}
+
+RunAutoPrompt(*) {
+    global _running
+    if (_running) {
+        ToolTip("Request already in progress. Please wait for it to complete.")
+        SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+        return
+    }
+    PromptHandler(GetSetting("settings", "hotkey_1_prompt"), false, SelectText())
+}
+
+RunPopupMenuWithSelection(*) {
+    global _running, _pendingSelection, _pendingSelectionReady
+    if (_running) {
+        ToolTip("Request already in progress. Please wait for it to complete.")
+        SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+        return
+    }
+    _pendingSelection := SelectText()
+    _pendingSelectionReady := true
+    ShowPopupMenu()
+}
+
+RunPopupMenu(*) {
+    global _pendingSelection, _pendingSelectionReady
+    _pendingSelection := ""
+    _pendingSelectionReady := false
+    ShowPopupMenu()
 }

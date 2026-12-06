@@ -2,14 +2,15 @@
 ; Part of ai-tools-ahk - https://github.com/ecornell/ai-tools-ahk
 
 ;# Globals (shared with main script)
-global _oldClipboard := ""
-global _activeWin := ""
+global _activeWin := 0
+global _pendingSelection := ""
+global _pendingSelectionReady := false
 
 ;# Intelligent text selection with process/class/title mapping
 SelectText() {
-    global _oldClipboard
-
-    _oldClipboard := A_Clipboard
+    global _activeWin, _lastInputAcquisitionMs
+    selectionStart := A_TickCount
+    _activeWin := WinGetID("A")
     processSelection := Map()
     classSelection := Map()
 
@@ -92,15 +93,12 @@ SelectText() {
     }
 
     Sleep SLEEP_AFTER_SELECTION
-    A_Clipboard := ""
-    Send "^c"
-    ClipWait(CLIPBOARD_WAIT_SHORT, 0)
-    text := A_Clipboard
+    text := CaptureSelectedText()
 
     if StrLen(text) < MIN_TEXT_LENGTH {
         Send "^a"
+        text := CaptureSelectedText()
     }
-    Sleep SLEEP_AFTER_CLIPBOARD
 
     ; Log the selection decision (which mapping was used and contextual info)
     try {
@@ -108,26 +106,52 @@ SelectText() {
     } catch {
         ; ignore logging errors
     }
+
+    _lastInputAcquisitionMs := A_TickCount - selectionStart
+    return text
 }
 
 ;# Get selected text from clipboard with validation
 GetTextFromClip() {
-    global _activeWin, _oldClipboard
+    global _activeWin, _lastInputAcquisitionMs
+    _activeWin := WinGetID("A")
+    captureStart := A_TickCount
+    text := CaptureSelectedText(CLIPBOARD_WAIT_LONG)
+    _lastInputAcquisitionMs := A_TickCount - captureStart
 
-    _activeWin := WinGetTitle("A")
+    return ValidateSelectedText(text)
+}
 
-    ; If user did manual selection (no SelectText call), preserve clipboard here.
-    if (_oldClipboard == "") {
-        _oldClipboard := A_Clipboard
-    }
-
+;# Capture a selection without retaining clipboard state past this operation
+CaptureSelectedText(waitSeconds := CLIPBOARD_WAIT_SHORT) {
+    clipboardSnapshot := ClipboardAll()
     A_Clipboard := ""
-    Send "^c"
-    if !ClipWait(CLIPBOARD_WAIT_LONG) {
-        throw Error("Clipboard operation timed out")
-    }
-    text := A_Clipboard
+    ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
 
+    try {
+        Send "^c"
+        if !ClipWait(waitSeconds)
+            return ""
+        text := A_Clipboard
+        ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
+        return text
+    } finally {
+        RestoreClipboardIfOwned(clipboardSnapshot, ownedSequence)
+    }
+}
+
+RestoreClipboardIfOwned(snapshot, ownedSequence) {
+    if (DllCall("GetClipboardSequenceNumber", "UInt") != ownedSequence)
+        return false
+    try {
+        A_Clipboard := snapshot
+        return true
+    } catch {
+        return false
+    }
+}
+
+ValidateSelectedText(text) {
     if StrLen(text) < MIN_TEXT_LENGTH {
         throw Error("No text selected")
     } else if StrLen(text) > MAX_TEXT_LENGTH {

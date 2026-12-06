@@ -3,6 +3,9 @@
 
 ;# Globals (shared with main script)
 global _running := false
+global _activeRequestContext := ""
+global _requestMetrics := ""
+global _waitCursorChanged := false
 
 ;# Detect API provider based on endpoint URL
 DetectProvider(endpoint) {
@@ -157,172 +160,262 @@ GetBodyGemini(mode, promptName, prompt, input, promptEnd) {
     return body
 }
 
-;# Make API call to OpenAI/Azure with retry logic
+;# Prepare and dispatch one asynchronous API request
 CallAPI(mode, promptName, prompt, input, promptEnd) {
-    global _running
-
-    ; Validate configuration before making API call
+    global _activeRequestContext, _requestMetrics, _activeWin, _displayResponse
+    prepareStart := A_TickCount
     try {
-        ; Pre-load endpoint first to detect provider
         endpoint := GetSetting(mode, "endpoint")
-
-        ; Detect provider type
         provider := DetectProvider(endpoint)
-
-        ; Build request body based on provider
-        if (provider == "gemini") {
-            body := GetBodyGemini(mode, promptName, prompt, input, promptEnd)
-        } else {
-            body := GetBody(mode, promptName, prompt, input, promptEnd)
-        }
+        body := provider == "gemini" ? GetBodyGemini(mode, promptName, prompt, input, promptEnd) : GetBody(mode, promptName, prompt, input, promptEnd)
     } catch as e {
         MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
 
-    bodyJson := Jxon_dump(body, 4)
-    LogDebug "bodyJson ->`n" bodyJson
-
-    ; Load remaining API settings
-    ; Use default_api_key_gemini for Gemini provider, otherwise use default_api_key
-    LogDebug "Provider detected: " provider
-    defaultApiKey := (provider == "gemini") ? GetSetting("settings", "default_api_key_gemini") : GetSetting("settings", "default_api_key")
+    defaultApiKey := provider == "gemini" ? GetSetting("settings", "default_api_key_gemini") : GetSetting("settings", "default_api_key")
     apiKey := GetSetting(mode, "api_key", defaultApiKey)
-    LogDebug "API key length: " StrLen(apiKey)
     timeout := GetSetting("settings", "timeout", DEFAULT_API_TIMEOUT)
     connectTimeout := GetSetting("settings", "connect_timeout", DEFAULT_CONNECT_TIMEOUT)
     sendTimeout := GetSetting("settings", "send_timeout", DEFAULT_SEND_TIMEOUT)
+    maxRetries := ClampNumber(GetSetting("settings", "max_retries", 2), 0, 5, 2)
+    retryInitialDelay := ClampNumber(GetSetting("settings", "retry_initial_delay", 1000), 100, 30000, 1000)
+    retryMaxDelay := ClampNumber(GetSetting("settings", "retry_max_delay", 8000), retryInitialDelay, 60000, 8000)
+    requestDeadline := ClampNumber(GetSetting("settings", "request_deadline", 300000), 1000, 1800000, 300000)
 
-    ; Validate required settings
-    if (!IsValidSetting(endpoint, "endpoint")) {
+    if !IsValidSetting(endpoint, "endpoint") {
         MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
-    ; Use appropriate field name for validation based on which API provider is being used
-    apiKeyFieldName := (provider == "gemini") ? "default_api_key_gemini" : "default_api_key"
-    if (!IsValidSetting(apiKey, apiKeyFieldName)) {
+    apiKeyFieldName := provider == "gemini" ? "default_api_key_gemini" : "default_api_key"
+    if !IsValidSetting(apiKey, apiKeyFieldName) {
         MsgBox("Error: API key not configured.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
 
-    ; Retry configuration
-    maxRetries := 4
-    retryDelays := [2000, 4000, 8000, 16000]  ; Exponential backoff in milliseconds
-    attempt := 0
-    lastError := ""
-    lastStatus := 0
+    apiEndpoint := endpoint
+    if (provider == "gemini") {
+        modelName := StrReplace(GetSetting(mode, "model"), '"', '')
+        apiEndpoint := StrReplace(endpoint, "{model}", modelName)
+    }
+    bodyJson := Jxon_dump(body)
+    if IsObject(_requestMetrics)
+        _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
+    responseType := GetSetting(promptName, "response_type", "")
 
-    ; Retry loop for network failures
-    while (attempt <= maxRetries) {
+    context := Map(
+        "mode", mode,
+        "promptName", promptName,
+        "input", input,
+        "targetHwnd", _activeWin,
+        "replaceSelected", GetSetting(promptName, "replace_selected"),
+        "showPopup", _displayResponse || responseType == "popup",
+        "provider", provider,
+        "endpoint", apiEndpoint,
+        "apiKey", apiKey,
+        "bodyJson", bodyJson,
+        "timeout", timeout,
+        "connectTimeout", connectTimeout,
+        "sendTimeout", sendTimeout,
+        "maxRetries", maxRetries,
+        "retryInitialDelay", retryInitialDelay,
+        "retryMaxDelay", retryMaxDelay,
+        "deadlineTick", A_TickCount + requestDeadline,
+        "attempt", 0,
+        "retryCount", 0,
+        "request", "",
+        "pollCallback", "",
+        "retryCallback", "",
+        "terminal", false,
+        "sendStarted", false,
+        "apiStart", A_TickCount
+    )
+    _activeRequestContext := context
+    BeginRequestAttempt(context)
+}
+
+BeginRequestAttempt(context) {
+    global _activeRequestContext, HTTP_RESOLVE_TIMEOUT
+    if (context["terminal"] || _activeRequestContext != context)
+        return
+    if (A_TickCount >= context["deadlineTick"]) {
+        CompleteAPIRequest(context, "The request deadline expired before a response arrived.")
+        return
+    }
+
+    context["attempt"] += 1
+    context["sendStarted"] := false
+    try {
         req := ComObject("Msxml2.ServerXMLHTTP")
-
-        try {
-            ; Build endpoint with model for Gemini
-            apiEndpoint := endpoint
-            if (provider == "gemini") {
-                modelName := GetSetting(mode, "model")
-                modelName := StrReplace(modelName, '"', '')
-                apiEndpoint := StrReplace(endpoint, "{model}", modelName)
-            }
-
-            req.open("POST", apiEndpoint, true)
-            req.SetRequestHeader("Content-Type", "application/json")
-
-            ; Set authentication headers based on provider
-            if (provider == "gemini") {
-                req.SetRequestHeader("x-goog-api-key", apiKey)
-            } else {
-                req.SetRequestHeader("Authorization", "Bearer " apiKey) ; openai
-                req.SetRequestHeader("api-key", apiKey) ; azure
-            }
-
-            req.SetRequestHeader('Content-Length', StrLen(bodyJson))
-            req.SetRequestHeader("If-Modified-Since", "Sat, 1 Jan 2000 00:00:00 GMT")
-            ; SetTimeouts: resolve, connect, send, receive (all in milliseconds)
-            req.SetTimeouts(HTTP_RESOLVE_TIMEOUT, connectTimeout * 1000, sendTimeout * 1000, timeout * 1000)
-
-            req.send(bodyJson "")
-            req.WaitForResponse()
-
-            if (req.status == 0) {
-                ; Network failure - eligible for retry
-                lastStatus := 0
-                lastError := "Unable to connect to the API"
-
-                if (attempt < maxRetries) {
-                    retryDelay := retryDelays[attempt + 1]
-                    ToolTip("Network error. Retrying in " (retryDelay / 1000) " seconds... (Attempt " (attempt + 2) "/" (maxRetries + 1) ")")
-                    Sleep retryDelay
-                    ToolTip()  ; Clear tooltip
-                    attempt++
-                    req := ""  ; Clean up before retry
-                    continue
-                }
-            } else if (req.status == 200) {
-                ; Success!
-                data := req.responseText
-                req := ""  ; Clean up COM object
-                HandleResponse(data, mode, promptName, input, provider)
-                return
-            } else {
-                ; HTTP error (400, 500, etc.) - don't retry
-                MsgBox "Error: Status " req.status " - " req.responseText, , 16
-                req := ""
-                return
-            }
-        } catch as e {
-            ; Connection exception - eligible for retry
-            lastError := "Exception: " e.message
-
-            if (attempt < maxRetries) {
-                retryDelay := retryDelays[attempt + 1]
-                ToolTip("Connection error. Retrying in " (retryDelay / 1000) " seconds... (Attempt " (attempt + 2) "/" (maxRetries + 1) ")")
-                Sleep retryDelay
-                ToolTip()  ; Clear tooltip
-                attempt++
-                req := ""  ; Clean up before retry
-                continue
-            }
-        } finally {
-            ; Always ensure COM object cleanup
-            if (IsSet(req) && req != "") {
-                req := ""
-            }
+        req.open("POST", context["endpoint"], true)
+        req.SetRequestHeader("Content-Type", "application/json")
+        if (context["provider"] == "gemini") {
+            req.SetRequestHeader("x-goog-api-key", context["apiKey"])
+        } else {
+            req.SetRequestHeader("Authorization", "Bearer " context["apiKey"])
+            req.SetRequestHeader("api-key", context["apiKey"])
         }
-
-        ; If we get here, we've exhausted retries
-        break
-    }
-
-    ; All retries exhausted - show final error
-    if (lastStatus == 0 || lastError != "") {
-        MsgBox "Error: Unable to connect to the API after " (maxRetries + 1) " attempts.`n`nLast error: " lastError "`n`nPlease check your internet connection and try again.", , 16
-    }
-
-    ; Ensure cleanup happens in all paths if HandleResponse didn't complete
-    if (_running) {
-        _running := false
-        ClearWaitTooltip()
-        RestoreCursor()
+        remaining := context["deadlineTick"] - A_TickCount
+        req.SetTimeouts(Min(HTTP_RESOLVE_TIMEOUT, remaining), Min(context["connectTimeout"] * 1000, remaining), Min(context["sendTimeout"] * 1000, remaining), Min(context["timeout"] * 1000, remaining))
+        context["request"] := req
+        context["sendStarted"] := true
+        req.send(context["bodyJson"] "")
+        context["pollCallback"] := (*) => PollAPIRequest(context)
+        SetTimer(context["pollCallback"], 50)
+    } catch as e {
+        context["request"] := ""
+        message := context["sendStarted"] ? "The request outcome is uncertain; it was not retried." : "Unable to prepare the API request: " e.Message
+        CompleteAPIRequest(context, message)
     }
 }
 
-;# Handle API response and display result
-HandleResponse(data, mode, promptName, input, provider := "openai") {
-    global _running, _oldClipboard, _activeWin, _displayResponse
+PollAPIRequest(context) {
+    global _activeRequestContext
+    if (context["terminal"] || _activeRequestContext != context) {
+        StopAPIRequestTimers(context)
+        return
+    }
+    if (A_TickCount >= context["deadlineTick"]) {
+        CompleteAPIRequest(context, "The request deadline expired; the provider may have accepted it.", "", 0, true)
+        return
+    }
 
     try {
+        req := context["request"]
+        if (req.readyState != 4)
+            return
+        status := req.status
+        data := req.responseText
+        if ShouldRetryHttpStatus(status) {
+            retryAfter := 0
+            try retryAfter := ParseRetryAfter(req.getResponseHeader("Retry-After"))
+            ScheduleAPIRequestRetry(context, "The provider is rate limiting this request.", retryAfter)
+        } else if (status >= 200 && status < 300) {
+            CompleteAPIRequest(context, "", data, status)
+        } else {
+            CompleteAPIRequest(context, "API request failed with HTTP status " status ".")
+        }
+    } catch as e {
+        CompleteAPIRequest(context, "The request outcome is uncertain: " e.Message, "", 0, true)
+    }
+}
 
-        LogDebug "data ->`n" data
+ScheduleAPIRequestRetry(context, reason, retryAfterMs := 0) {
+    global _requestMetrics
+    if (context["terminal"])
+        return
+    StopAPIRequestTimers(context)
+    context["request"] := ""
+    if (context["attempt"] > context["maxRetries"]) {
+        CompleteAPIRequest(context, reason " Retry limit reached.")
+        return
+    }
+
+    delay := Min(context["retryInitialDelay"] * (2 ** (context["attempt"] - 1)), context["retryMaxDelay"])
+    if (retryAfterMs > delay)
+        delay := retryAfterMs
+    if (A_TickCount + delay >= context["deadlineTick"]) {
+        CompleteAPIRequest(context, reason " Retry delay exceeds the remaining request deadline.")
+        return
+    }
+
+    context["retryCount"] += 1
+    if IsObject(_requestMetrics)
+        _requestMetrics["retries"] := context["retryCount"]
+    context["retryCallback"] := (*) => BeginRequestAttempt(context)
+    SetTimer(context["retryCallback"], -delay)
+}
+
+StopAPIRequestTimers(context) {
+    if IsObject(context["pollCallback"])
+        SetTimer(context["pollCallback"], 0)
+    if IsObject(context["retryCallback"])
+        SetTimer(context["retryCallback"], 0)
+    context["pollCallback"] := ""
+    context["retryCallback"] := ""
+}
+
+CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRequest := false) {
+    global _activeRequestContext, _requestMetrics, _running
+    if (context["terminal"])
+        return
+    context["terminal"] := true
+    StopAPIRequestTimers(context)
+    req := context["request"]
+    if (abortRequest && IsObject(req)) {
+        try req.abort()
+    }
+    context["request"] := ""
+    if (_activeRequestContext == context)
+        _activeRequestContext := ""
+    if IsObject(_requestMetrics)
+        _requestMetrics["api_ms"] := A_TickCount - context["apiStart"]
+
+    if (status >= 200 && status < 300) {
+        try {
+            HandleResponse(data, context["mode"], context["promptName"], context["input"], context["provider"], context)
+        } catch as e {
+            MsgBox "Response processing failed: " e.Message, , MSGBOX_ERROR
+            FinalizeRequest("processing_error")
+        }
+    } else {
+        if (errorMessage == "Request cancelled.") {
+            ToolTip("Request cancelled.")
+            SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+        } else {
+            MsgBox "Error: " errorMessage, , MSGBOX_ERROR
+        }
+        FinalizeRequest(errorMessage == "Request cancelled." ? "cancelled" : "error")
+    }
+}
+
+CancelActiveRequest(*) {
+    global _activeRequestContext
+    if IsObject(_activeRequestContext)
+        CompleteAPIRequest(_activeRequestContext, "Request cancelled.", "", 0, true)
+}
+
+ShouldRetryHttpStatus(status) {
+    return status == 429
+}
+
+ParseRetryAfter(value) {
+    value := Trim(value)
+    if (value != "" && IsNumber(value))
+        return Max(0, Number(value) * 1000)
+    if !RegExMatch(value, "i)^[A-Za-z]{3}, (\d{2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$", &date)
+        return 0
+    months := Map("jan", "01", "feb", "02", "mar", "03", "apr", "04", "may", "05", "jun", "06", "jul", "07", "aug", "08", "sep", "09", "oct", "10", "nov", "11", "dec", "12")
+    month := StrLower(date[2])
+    if !months.Has(month)
+        return 0
+    retryAt := date[3] months[month] date[1] date[4] date[5] date[6]
+    seconds := DateDiff(retryAt, FormatTime(A_NowUTC, "yyyyMMddHHmmss"), "Seconds")
+    return Max(0, seconds * 1000)
+}
+
+ClampNumber(value, minimum, maximum, fallback) {
+    return IsNumber(value) ? Min(maximum, Max(minimum, Number(value))) : fallback
+}
+;# Handle API response and display result
+HandleResponse(data, mode, promptName, input, provider := "openai", requestContext := "") {
+    global _running, _activeWin, _displayResponse
+    global _requestMetrics
+    parseStart := A_TickCount
+
+    try {
 
         try {
             var := LoadJsonResponse(data)
         } catch as e {
+            if IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "parse_error"
             LogDebug "Error: Failed to parse API response JSON: " e.Message
-            MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message "`n`nResponse: " SubStr(data, 1, 300), , 16
+            MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message, , 16
             return
         }
 
+        responseTruncated := false
         try {
             ; Parse response based on provider
             if (provider == "gemini") {
@@ -354,6 +447,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai") {
                 }
 
                 text := parts[1]["text"]
+                responseTruncated := candidates[1].Has("finishReason") && candidates[1]["finishReason"] = "MAX_TOKENS"
 
                 if (text = "") {
                     throw Error("Text field is empty in Gemini response")
@@ -378,25 +472,38 @@ HandleResponse(data, mode, promptName, input, provider := "openai") {
                 }
 
                 text := choices[1]["message"]["content"]
+                responseTruncated := choices[1].Has("finish_reason") && choices[1]["finish_reason"] = "length"
 
                 if (text = "") {
                     throw Error("Content field is empty")
                 }
             }
         } catch as e {
+            if IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "content_error"
             LogDebug "Error: Failed to extract content from API response: " e.Message
-            MsgBox "Error: Invalid API response structure.`n`nDetails: " e.Message "`n`nResponse: " SubStr(data, 1, 200), , 16
+            MsgBox "Error: Invalid API response structure.`n`nDetails: " e.Message, , 16
             return
         }
 
         if text == "" {
+            if IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "empty_response"
             MsgBox "No text was generated. Consider modifying your input."
+            return
+        }
+
+        if IsObject(_requestMetrics)
+            _requestMetrics["parse_ms"] := A_TickCount - parseStart
+        if (responseTruncated && MsgBox("The provider stopped at its output limit. The response may be incomplete. Continue?", "Incomplete response", "YesNo Icon!") = "No") {
+            if IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "truncated_declined"
             return
         }
 
         ;; Clean up response text
         text := StrReplace(text, '`r', "") ; remove carriage returns
-        replaceSelected := GetSetting(promptName, "replace_selected")
+        replaceSelected := IsObject(requestContext) ? requestContext["replaceSelected"] : GetSetting(promptName, "replace_selected")
 
         if StrLower(replaceSelected) == "false" {
             responseStart := GetSetting(promptName, "response_start", "")
@@ -414,83 +521,49 @@ HandleResponse(data, mode, promptName, input, provider := "openai") {
             }
         }
 
-        response_type := GetSetting(promptName, "response_type", "")
-        if _displayResponse or response_type == "popup" {
-            MyGui := Gui(, "Response")
-            MyGui.SetFont("s13")
-            MyGui.Opt("+AlwaysOnTop +Owner +Resize")  ; +Owner avoids a taskbar button.
-
-            ogcActiveXWBC := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
-            WB := ogcActiveXWBC.Value
-            WB.Navigate("about:blank")
-
-            try {
-                css := FileRead("res/style.css")
-            } catch {
-                css := ""  ; Use default styles if file not found
-            }
-
-            options := {css:css
-                , font_name:"Segoe UI"
-                , font_size:16
-                , font_weight:400
-                , line_height:"1.6"} ; 1.6em - put decimals in "" for easier accuracy/handling.
-            html := make_html(text, options, false)
-            try {
-                WB.document.write(html)
-            } catch as e {
-                LogDebug "Warning: Failed to write HTML to document: " e.Message
-                MsgBox "Error: Unable to display response in browser window. Falling back to clipboard paste.", , MSGBOX_ERROR
-                WinActivate _activeWin
-                ; Wait for the window to become active before pasting
-                if WinWaitActive(_activeWin, , WINDOW_ACTIVATION_TIMEOUT) {
-                    A_Clipboard := text
-                    send "^v"
-                } else {
-                    LogDebug "Warning: Failed to activate window: " _activeWin
-                    MsgBox "Error: Unable to activate target window. Please manually paste the response."
-                }
-                return
-            }
-
-            ;xEdit := MyGui.Add("Edit", "r10 vMyEdit w" RESPONSE_WINDOW_WIDTH " Wrap", text)
-            ;xEdit.Value .= "`n`n----`n`n" html
-
-            xClose := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
-            xClose.OnEvent("Click", (*) => WinClose())
-
-            MyGui.Show("NoActivate AutoSize Center")
-            MyGui.GetPos(&x,&y,&w,&h)
-            xClose.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
-            MyGui.OnEvent("Size", ResponseGui_Size)
+        showPopup := IsObject(requestContext) ? requestContext["showPopup"] : (_displayResponse || GetSetting(promptName, "response_type", "") == "popup")
+        renderStart := A_TickCount
+        if showPopup {
+            targetHwnd := IsObject(requestContext) ? requestContext["targetHwnd"] : _activeWin
+            if !ShowResponseWindow(text, targetHwnd) && IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "popup_render_error"
+            if IsObject(_requestMetrics)
+                _requestMetrics["render_ms"] := A_TickCount - renderStart
         } else {
-            WinActivate _activeWin
-            ; Wait for the window to become active before pasting
-            if WinWaitActive(_activeWin, , WINDOW_ACTIVATION_TIMEOUT) {
-                A_Clipboard := text
-                send "^v"
-            } else {
-                LogDebug "Warning: Failed to activate window: " _activeWin
-                MsgBox "Error: Unable to activate target window. Clipboard content is ready to paste manually."
-            }
+            targetHwnd := IsObject(requestContext) ? requestContext["targetHwnd"] : _activeWin
+            if !PasteResponseToTarget(text, targetHwnd) && IsObject(_requestMetrics)
+                _requestMetrics["outcome"] := "paste_target_error"
+            if IsObject(_requestMetrics)
+                _requestMetrics["render_ms"] := A_TickCount - renderStart
         }
-
-        Sleep SLEEP_BEFORE_RESTORE
 
     } finally {
-        ; Ensure cleanup happens in all code paths
-        _running := false
-        ClearWaitTooltip()
-
-        ; Attempt to restore clipboard, but handle failure gracefully
-        try {
-            A_Clipboard := _oldClipboard
-        } catch as e {
-            LogDebug "Warning: Failed to restore clipboard: " e.Message
-        }
-        _oldClipboard := ""
-        RestoreCursor()
+        FinalizeRequest(IsObject(_requestMetrics) ? _requestMetrics.Get("outcome", "completed") : "completed")
     }
+}
+
+PasteResponseToTarget(text, targetHwnd) {
+    global WINDOW_ACTIVATION_TIMEOUT, SLEEP_BEFORE_RESTORE
+    target := "ahk_id " targetHwnd
+    WinActivate(target)
+    if !WinWaitActive(target, , WINDOW_ACTIVATION_TIMEOUT) {
+        A_Clipboard := text
+        MsgBox "Error: Unable to activate the target window. The response is on the clipboard for manual paste."
+        return false
+    }
+
+    clipboardSnapshot := ClipboardAll()
+    A_Clipboard := text
+    ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
+    try {
+        Send "^v"
+        Sleep SLEEP_BEFORE_RESTORE
+    } finally {
+        if (DllCall("GetClipboardSequenceNumber", "UInt") = ownedSequence) {
+            try A_Clipboard := clipboardSnapshot
+        }
+    }
+    return true
 }
 
 ;# Parse JSON more defensively for proxy/model quirks
@@ -598,8 +671,10 @@ EscapeJsonControlChars(text) {
 }
 
 ;# Main prompt handler - orchestrates the entire flow
-PromptHandler(promptName, append := false) {
-    global _running, _startTime, _activeWin
+PromptHandler(promptName, append := false, capturedInput := unset) {
+    global _running, _startTime, _activeWin, _activeRequestContext
+    global _requestMetrics, _lastInputAcquisitionMs, _waitCursorChanged
+    ownsRequest := false
 
     try {
 
@@ -610,7 +685,10 @@ PromptHandler(promptName, append := false) {
         }
 
         _running := true
+        ownsRequest := true
         _startTime := A_TickCount
+        _requestMetrics := Map("totalStart", A_TickCount, "input_ms", _lastInputAcquisitionMs, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
+        _lastInputAcquisitionMs := 0
 
         prompt := GetSetting(promptName, "prompt")
         promptEnd := GetSetting(promptName, "prompt_end")
@@ -627,10 +705,8 @@ PromptHandler(promptName, append := false) {
         }
 
         try {
-            input := GetTextFromClip()
+            input := IsSet(capturedInput) ? ValidateSelectedText(capturedInput) : GetTextFromClip()
         } catch {
-            _running := false
-            RestoreCursor()
             return
         }
 
@@ -638,11 +714,13 @@ PromptHandler(promptName, append := false) {
         confirmSetting := GetSetting(promptName, "confirm_before_send", GetSetting("settings", "confirm_before_send", "false"))
         confirm := (confirmSetting == 1) || (Type(confirmSetting) == "String" && StrLower(confirmSetting) == "true")
         if (confirm) {
+            reviewStart := A_TickCount
             draft := ShowReviewBeforeSend(promptName, input)
+            _requestMetrics["review_ms"] := A_TickCount - reviewStart
             if (draft.Has("cancelled") && draft["cancelled"]) {
                 ; Restore focus to prior window
                 if (_activeWin != "")
-                    WinActivate _activeWin
+                    WinActivate "ahk_id " _activeWin
                 return
             }
 
@@ -666,6 +744,7 @@ PromptHandler(promptName, append := false) {
         }
 
         ShowWaitTooltip()
+        _waitCursorChanged := true
         SetSystemCursor(GetSetting("settings", "cursor_wait_file", "wait"))
 
         CallAPI(mode, promptName, prompt, input, promptEnd)
@@ -673,11 +752,31 @@ PromptHandler(promptName, append := false) {
     } catch as err {
         MsgBox Format("{1}: {2}.`n`nFile:`t{3}`nLine:`t{4}`nWhat:`t{5}", type(err), err.Message, err.File, err.Line, err.What), , 16
     } finally {
-        ; Ensure cleanup happens in all error paths
-        if (_running) {
-            _running := false
-            ClearWaitTooltip()
-            RestoreCursor()
-        }
+        if (ownsRequest && !IsObject(_activeRequestContext))
+            FinalizeRequest(IsObject(_requestMetrics) ? _requestMetrics.Get("outcome", "aborted") : "aborted")
     }
+}
+
+FinalizeRequest(outcome := "completed") {
+    global _running, _requestMetrics, _waitCursorChanged
+    cleanupStart := A_TickCount
+    _running := false
+    ClearWaitTooltip()
+    if _waitCursorChanged {
+        RestoreCursor()
+        _waitCursorChanged := false
+    }
+    FinishRequestMetrics(outcome, cleanupStart)
+}
+
+FinishRequestMetrics(outcome, cleanupStart := 0) {
+    global _requestMetrics
+    if !IsObject(_requestMetrics) || _requestMetrics["finished"]
+        return
+    _requestMetrics["outcome"] := outcome
+    if cleanupStart
+        _requestMetrics["cleanup_ms"] := A_TickCount - cleanupStart
+    LogDebug Format("request_metrics outcome={} input_ms={} review_ms={} prepare_ms={} api_ms={} parse_ms={} render_ms={} cleanup_ms={} total_ms={} retries={}", outcome, _requestMetrics.Get("input_ms", 0), _requestMetrics.Get("review_ms", 0), _requestMetrics.Get("prepare_ms", 0), _requestMetrics.Get("api_ms", 0), _requestMetrics.Get("parse_ms", 0), _requestMetrics.Get("render_ms", 0), _requestMetrics.Get("cleanup_ms", 0), A_TickCount - _requestMetrics.Get("totalStart", A_TickCount), _requestMetrics.Get("retries", 0))
+    _requestMetrics["finished"] := true
+    _requestMetrics := ""
 }

@@ -26,7 +26,7 @@ GetSetting(section, key, defaultValue := "") {
         return _settingsCache.Get(cacheKey)
     } else {
         try {
-            value := IniRead(SETTINGS_FILE, section, key, defaultValue)
+            value := IniRead(SETTINGS_FILE, section, key)
             if IsNumber(value) {
                 value := Number(value)
             } else {
@@ -34,8 +34,8 @@ GetSetting(section, key, defaultValue := "") {
             }
             _settingsCache.Set(cacheKey, value)
             return value
-        } catch as e {
-            ; If IniRead fails, return default value
+        } catch {
+            ; Missing settings are not cached because callers may have different defaults.
             return defaultValue
         }
     }

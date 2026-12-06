@@ -196,8 +196,16 @@ InitPopupMenu() {
 
 ;# Handle menu item selection
 MenuItemHandler(ItemName, ItemPos, MyMenu) {
-    global _iMenuItemParms
-    PromptHandler(_iMenuItemParms[ItemPos])
+    global _iMenuItemParms, _pendingSelection, _pendingSelectionReady
+    promptName := _iMenuItemParms[ItemPos]
+    if (_pendingSelectionReady) {
+        input := _pendingSelection
+        _pendingSelection := ""
+        _pendingSelectionReady := false
+        PromptHandler(promptName, false, input)
+    } else {
+        PromptHandler(promptName)
+    }
 }
 
 ;# Toggle display mode (popup vs paste)
@@ -214,6 +222,7 @@ InitTrayMenu() {
     tray.add
     tray.add "Open settings", OpenSettings
     tray.add "Reload settings", ReloadSettings
+    tray.add "Cancel active request", CancelActiveRequest
     tray.add
     tray.add "Github readme", OpenGithub
     TrayAddStartWithWindows(tray)
@@ -283,4 +292,50 @@ ResponseGui_Size(thisGui, MinMax, Width, Height) {
         if (xClose)
             xClose.Move(Width / 2 - RESPONSE_BUTTON_OFFSET, Height - RESPONSE_BUTTON_OFFSET,,)
     }
+}
+
+ShowResponseWindow(text, targetHwnd := unset) {
+    global _activeWin
+    if !IsSet(targetHwnd)
+        targetHwnd := _activeWin
+    MyGui := Gui(, "Response")
+    MyGui.SetFont("s13")
+    MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+
+    browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
+    browser := browserControl.Value
+    browser.Navigate("about:blank")
+    options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
+    html := make_html(text, options, false)
+    try {
+        browser.document.write(html)
+    } catch as e {
+        LogDebug "Warning: Failed to write HTML to document: " e.Message
+        MyGui.Destroy()
+        MsgBox "Error: Unable to display response window. Falling back to paste.", , MSGBOX_ERROR
+        return PasteResponseToTarget(text, targetHwnd)
+    }
+
+    closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
+    closeButton.OnEvent("Click", (*) => MyGui.Destroy())
+    MyGui.OnEvent("Close", (*) => MyGui.Destroy())
+    MyGui.OnEvent("Escape", (*) => MyGui.Destroy())
+    MyGui.Show("AutoSize Center")
+    browserControl.Focus()
+    MyGui.GetPos(&x, &y, &w, &h)
+    closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
+    MyGui.OnEvent("Size", ResponseGui_Size)
+    return MyGui
+}
+
+GetResponseCSS() {
+    static css := unset
+    if !IsSet(css) {
+        try {
+            css := FileRead(A_ScriptDir "\res\style.css")
+        } catch {
+            css := ""
+        }
+    }
+    return css
 }
