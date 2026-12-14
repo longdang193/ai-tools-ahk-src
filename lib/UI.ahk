@@ -3,28 +3,262 @@
 
 ;# Globals (shared with main script)
 global _iMenu := ""
-global _iMenuItemParms := Map()
 global _displayResponse := false
 
-;# Read prompt section names in popup_menu order (excluding separators/comments)
-GetPopupMenuPromptNames() {
+;# Parse popup_menu into validated prompt, group, and separator records.
+ReadPopupMenuConfiguration() {
     global SETTINGS_FILE
-    names := []
+    entries := []
+    diagnostics := []
 
     try {
-        menu_items := IniRead(SETTINGS_FILE, "popup_menu")
+        menuItems := IniRead(SETTINGS_FILE, "popup_menu")
     } catch {
-        return names
+        return Map("entries", entries, "diagnostics", diagnostics)
     }
 
-    loop parse menu_items, "`n" {
-        promptName := Trim(A_LoopField, " `t`r")
-        if (promptName == "" || SubStr(promptName, 1, 1) == "#" || promptName == "-")
+    loop parse menuItems, "`n" {
+        reference := Trim(A_LoopField, " `t`r")
+        if (reference == "" || SubStr(reference, 1, 1) == "#")
             continue
-        names.Push(promptName)
+        if (reference == "-") {
+            entries.Push(Map("type", "separator"))
+            continue
+        }
+
+        if (SubStr(reference, 1, 6) == "group_") {
+            groupEntry := ReadPromptGroup(reference, diagnostics)
+            if IsObject(groupEntry)
+                entries.Push(groupEntry)
+            continue
+        }
+
+        promptEntry := ReadPromptMenuEntry(reference, diagnostics)
+        if IsObject(promptEntry)
+            entries.Push(promptEntry)
     }
 
+    entries := ValidatePopupMenuLevel(entries, diagnostics)
+    nonEmptyEntries := []
+    for _, entry in entries {
+        if (entry["type"] == "group") {
+            entry["items"] := ValidatePopupMenuLevel(entry["items"], diagnostics, entry["name"])
+            if (entry["items"].Length == 0) {
+                diagnostics.Push("Prompt group has no valid prompt entries: " entry["name"])
+                continue
+            }
+        }
+        nonEmptyEntries.Push(entry)
+    }
+    entries := nonEmptyEntries
+
+    for _, diagnostic in diagnostics
+        LogDebug("Warning: " diagnostic)
+
+    return Map("entries", entries, "diagnostics", diagnostics)
+}
+
+ReadPromptGroup(groupName, diagnostics) {
+    global SETTINGS_FILE
+    if !(groupName ~= "^group_[A-Za-z0-9_]+$") {
+        diagnostics.Push("Malformed group reference: " groupName)
+        return ""
+    }
+
+    missing := Chr(1) "missing" Chr(1)
+    label := IniRead(SETTINGS_FILE, groupName, "menu_text", missing)
+    promptList := IniRead(SETTINGS_FILE, groupName, "items", missing)
+    if (label == missing || Trim(label) == "" || promptList == missing || Trim(promptList) == "") {
+        diagnostics.Push("Malformed prompt group " groupName ": menu_text and items are required")
+        return ""
+    }
+
+    children := []
+    seenPrompts := Map()
+    for _, rawPromptName in StrSplit(promptList, ",") {
+        promptName := Trim(rawPromptName, " `t`r")
+        if (promptName == "" || seenPrompts.Has(promptName)) {
+            diagnostics.Push("Malformed prompt reference in " groupName ": " promptName)
+            return ""
+        }
+        seenPrompts[promptName] := true
+        child := ReadPromptMenuEntry(promptName, diagnostics, groupName)
+        if !IsObject(child)
+            return ""
+        children.Push(child)
+    }
+
+    if (children.Length == 0) {
+        diagnostics.Push("Malformed prompt group " groupName ": no prompt references")
+        return ""
+    }
+    return Map("type", "group", "name", groupName, "label", label, "items", children)
+}
+
+ReadPromptMenuEntry(promptName, diagnostics, parentName := "popup_menu") {
+    global SETTINGS_FILE
+    if !(promptName ~= "^prompt_[A-Za-z0-9_]+$") {
+        diagnostics.Push("Malformed prompt reference in " parentName ": " promptName)
+        return ""
+    }
+    missing := Chr(1) "missing" Chr(1)
+    prompt := IniRead(SETTINGS_FILE, promptName, "prompt", missing)
+    if (prompt == missing || Trim(prompt) == "") {
+        diagnostics.Push("Missing or malformed prompt reference in " parentName ": " promptName)
+        return ""
+    }
+    label := IniRead(SETTINGS_FILE, promptName, "menu_text", promptName)
+    return Map("type", "prompt", "name", promptName, "label", label)
+}
+
+; Return the single declared accelerator, ignoring escaped literal && markers.
+GetDeclaredMenuAccelerator(label) {
+    key := ""
+    count := 0
+    index := 1
+    while (index <= StrLen(label)) {
+        if (SubStr(label, index, 1) != "&") {
+            index++
+            continue
+        }
+        if (SubStr(label, index + 1, 1) == "&") {
+            index += 2
+            continue
+        }
+        count++
+        if (index < StrLen(label))
+            key := StrLower(SubStr(label, index + 1, 1))
+        index += 2
+    }
+    return Map("count", count, "key", key)
+}
+
+ValidatePopupMenuLevel(entries, diagnostics, levelName := "popup_menu") {
+    declared := Map()
+    conflicts := Map()
+    for _, entry in entries {
+        if (entry["type"] == "separator")
+            continue
+        accelerator := GetDeclaredMenuAccelerator(entry["label"])
+        entry["declaredAccelerator"] := accelerator["key"]
+        if (accelerator["count"] > 1 || (accelerator["count"] == 1 && accelerator["key"] == "")) {
+            conflicts[entry["name"]] := true
+            diagnostics.Push("Malformed accelerator in " entry["name"] " at " levelName)
+        } else if (accelerator["count"] == 1) {
+            key := accelerator["key"]
+            if !declared.Has(key)
+                declared[key] := []
+            declared[key].Push(entry["name"])
+        }
+    }
+
+    for key, names in declared {
+        if (names.Length < 2)
+            continue
+        for _, name in names
+            conflicts[name] := true
+        diagnostics.Push("Conflicting accelerator &" key " at " levelName ": " JoinArray(names, ", "))
+    }
+
+    used := Map()
+    for key, names in declared {
+        if (names.Length == 1)
+            used[key] := true
+    }
+    filtered := []
+    autoIndex := 1
+    for _, entry in entries {
+        if (entry["type"] == "separator") {
+            filtered.Push(entry)
+            continue
+        }
+        if conflicts.Has(entry["name"])
+            continue
+        if (entry["declaredAccelerator"] == "") {
+            loop 36 {
+                key := GetAutomaticMenuAccelerator(autoIndex)
+                autoIndex++
+                if (key == "")
+                    break
+                if !used.Has(key) {
+                    used[key] := true
+                    entry["label"] := "&" key " - " entry["label"]
+                    break
+                }
+            }
+        } else {
+            used[entry["declaredAccelerator"]] := true
+        }
+        filtered.Push(entry)
+    }
+    return filtered
+}
+
+GetAutomaticMenuAccelerator(index) {
+    if (index >= 1 && index <= 9)
+        return String(index)
+    if (index == 10)
+        return "0"
+    if (index >= 11 && index <= 36)
+        return Chr(index + 86)
+    return ""
+}
+
+JoinArray(items, delimiter) {
+    result := ""
+    for index, item in items
+        result .= (index == 1 ? "" : delimiter) item
+    return result
+}
+
+GetPopupMenuPromptNames() {
+    names := []
+    for _, item in BuildReviewPromptItems(ReadPopupMenuConfiguration()["entries"])
+        names.Push(item["promptName"])
     return names
+}
+
+BuildReviewPromptItems(entries) {
+    items := []
+    for _, entry in entries {
+        if (entry["type"] == "prompt")
+            items.Push(Map("promptName", entry["name"], "label", StripMenuAccelerators(entry["label"])))
+        else if (entry["type"] == "group") {
+            for _, child in entry["items"]
+                items.Push(Map("promptName", child["name"], "label", StripMenuAccelerators(child["label"])))
+        }
+    }
+    return items
+}
+
+FindReviewPromptIndex(items, promptName) {
+    for index, item in items {
+        if (item["promptName"] == promptName)
+            return index
+    }
+    return 0
+}
+
+CreatePromptMenuCallback(promptName, dispatchFn := "") {
+    return DispatchPromptMenuItem.Bind(promptName, dispatchFn)
+}
+
+DispatchPromptMenuItem(promptName, dispatchFn := "", *) {
+    if IsObject(dispatchFn)
+        return dispatchFn.Call(promptName)
+    return DispatchPromptMenuSelection(promptName)
+}
+
+DispatchPromptMenuSelection(promptName) {
+    global _pendingSelection, _pendingSelectionReady
+    if (_pendingSelectionReady) {
+        input := _pendingSelection
+        _pendingSelection := ""
+        _pendingSelectionReady := false
+        PromptHandler(promptName, false, input)
+    } else {
+        PromptHandler(promptName)
+    }
 }
 
 ;# Strip AHK menu accelerator markers from a label (single &, keep literal && as &)
@@ -42,14 +276,10 @@ StripMenuAccelerators(label) {
 ;# Review prompt + selected text before sending to API
 ; Returns Map with keys: cancelled, promptName, templateText, selectedText, extraContext
 ShowReviewBeforeSend(initialPromptName, selectedText) {
-    items := []        ; array of {promptName, label}
-    labels := []       ; drop-down display labels
-
-    for _, promptName in GetPopupMenuPromptNames() {
-        menuText := StripMenuAccelerators(GetSetting(promptName, "menu_text", promptName))
-        items.Push(Map("promptName", promptName, "label", menuText))
-        labels.Push(menuText)
-    }
+    items := BuildReviewPromptItems(ReadPopupMenuConfiguration()["entries"])
+    labels := []
+    for _, item in items
+        labels.Push(item["label"])
 
     ; Fallback: ensure at least initial prompt exists
     if (items.Length == 0) {
@@ -58,13 +288,9 @@ ShowReviewBeforeSend(initialPromptName, selectedText) {
     }
 
     ; Pick initial index
-    initialIndex := 1
-    for idx, item in items {
-        if (item["promptName"] == initialPromptName) {
-            initialIndex := idx
-            break
-        }
-    }
+    initialIndex := FindReviewPromptIndex(items, initialPromptName)
+    if (initialIndex == 0)
+        initialIndex := 1
 
     result := Map("cancelled", true)
 
@@ -149,62 +375,27 @@ ShowPopupMenu() {
 
 ;# Initialize popup menu from settings
 InitPopupMenu() {
-    global _iMenu, _displayResponse, _iMenuItemParms, SETTINGS_FILE
+    global _iMenu, _displayResponse, SETTINGS_FILE
     _iMenu := Menu()
-    _iMenuItemParms := Map()
 
     _iMenu.add "&`` - Display response in new window", MenuNewWindowCheckHandler
     _iMenu.Add  ; Add a separator line.
 
-    try {
-        menu_items := IniRead(SETTINGS_FILE, "popup_menu")
-    } catch as e {
-        LogDebug "Warning: popup_menu section not found in settings.ini: " e.Message
-        return
-    }
-
-    id := 1
-    loop parse menu_items, "`n" {
-        v_promptName := A_LoopField
-        if (v_promptName != "" and SubStr(v_promptName, 1, 1) != "#") {
-            if (v_promptName = "-") {
-                _iMenu.Add  ; Add a separator line.
-            } else {
-                menu_text := GetSetting(v_promptName, "menu_text", v_promptName)
-                if (RegExMatch(menu_text, "^[^&]*&[^&]*$") == 0) {
-                    if (id == 10)
-                        keyboard_shortcut := "&0 - "
-                    else if (id > 10)
-                        keyboard_shortcut := "&" Chr(id + 86) " - "
-                    else
-                        keyboard_shortcut := "&" id " - "
-                    menu_text := keyboard_shortcut menu_text
-                    id++
-                }
-
-                _iMenu.Add menu_text, MenuItemHandler
-                try {
-                    item_count := DllCall("GetMenuItemCount", "ptr", _iMenu.Handle)
-                    _iMenuItemParms[item_count] := v_promptName
-                } catch as e {
-                    LogDebug "Warning: Failed to get menu item count: " e.Message
-                }
-            }
-        }
-    }
+    configuration := ReadPopupMenuConfiguration()
+    AddPromptMenuEntries(_iMenu, configuration["entries"])
 }
 
-;# Handle menu item selection
-MenuItemHandler(ItemName, ItemPos, MyMenu) {
-    global _iMenuItemParms, _pendingSelection, _pendingSelectionReady
-    promptName := _iMenuItemParms[ItemPos]
-    if (_pendingSelectionReady) {
-        input := _pendingSelection
-        _pendingSelection := ""
-        _pendingSelectionReady := false
-        PromptHandler(promptName, false, input)
-    } else {
-        PromptHandler(promptName)
+AddPromptMenuEntries(parentMenu, entries, dispatchFn := "") {
+    for _, entry in entries {
+        if (entry["type"] == "separator") {
+            parentMenu.Add
+        } else if (entry["type"] == "prompt") {
+            parentMenu.Add(entry["label"], CreatePromptMenuCallback(entry["name"], dispatchFn))
+        } else if (entry["type"] == "group") {
+            submenu := Menu()
+            AddPromptMenuEntries(submenu, entry["items"], dispatchFn)
+            parentMenu.Add(entry["label"], submenu)
+        }
     }
 }
 
@@ -294,42 +485,74 @@ ResponseGui_Size(thisGui, MinMax, Width, Height) {
     }
 }
 
-ShowResponseWindow(text, targetHwnd := unset) {
-    global _activeWin
+CreateResponseViewer(text) {
+    MyGui := ""
+    hotkeysBound := false
+    try {
+        MyGui := Gui(, "Response")
+        MyGui.SetFont("s13")
+        MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+
+        browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
+        browser := browserControl.Value
+        if !IsObject(browser)
+            throw Error("Response browser control could not be initialized")
+        browser.Navigate("about:blank")
+        options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
+        html := make_html(text, options, false)
+        browser.document.write(html)
+
+        closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
+        closeButton.OnEvent("Click", (*) => CloseResponseWindow(MyGui))
+        MyGui.OnEvent("Close", (*) => CloseResponseWindow(MyGui))
+        MyGui.OnEvent("Escape", (*) => CloseResponseWindow(MyGui))
+        HotIfWinActive("ahk_id " MyGui.Hwnd)
+        HotKey("^a", (*) => SelectResponseText(browser))
+        HotKey("^c", (*) => CopyResponseSelection(browser))
+        HotIfWinActive()
+        hotkeysBound := true
+        MyGui.Show("AutoSize Center")
+        browserControl.Focus()
+        MyGui.GetPos(&x, &y, &w, &h)
+        closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
+        MyGui.OnEvent("Size", ResponseGui_Size)
+        return MyGui
+    } catch as e {
+        HotIfWinActive()
+        if (hotkeysBound && IsObject(MyGui))
+            try ReleaseResponseHotkeys(MyGui.Hwnd)
+        if IsObject(MyGui)
+            try MyGui.Destroy()
+        throw e
+    }
+}
+
+ShowResponseWindow(text, targetHwnd := unset, explicitPopup := false, hooks := "") {
+    global _activeWin, _outputRoutingHooks
     if !IsSet(targetHwnd)
         targetHwnd := _activeWin
-    MyGui := Gui(, "Response")
-    MyGui.SetFont("s13")
-    MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+    activeHooks := IsObject(hooks) ? hooks : _outputRoutingHooks
+    errorOptions := IsSet(MSGBOX_ERROR) ? MSGBOX_ERROR : 16
 
-    browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
-    browser := browserControl.Value
-    browser.Navigate("about:blank")
-    options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
-    html := make_html(text, options, false)
     try {
-        browser.document.write(html)
+        if (IsObject(activeHooks) && activeHooks.Has("createViewer"))
+            return activeHooks["createViewer"].Call(text)
+        return CreateResponseViewer(text)
     } catch as e {
-        LogDebug "Warning: Failed to write HTML to document: " e.Message
-        MyGui.Destroy()
-        MsgBox "Error: Unable to display response window. Falling back to paste.", , MSGBOX_ERROR
-        return PasteResponseToTarget(text, targetHwnd)
-    }
+        LogDebug "Warning: Unable to display response window: " e.Message
+        if explicitPopup {
+            if CopyResponseToClipboard(text, activeHooks) {
+                NotifyOutputRouting("Error: Unable to display response window. The full response has been copied to the clipboard.", , errorOptions, activeHooks)
+            } else {
+                LogDebug "Error: Failed to copy response to clipboard after explicit popup failure."
+                NotifyOutputRouting("Error: Unable to display response window, and copying the response to the clipboard failed.", , errorOptions, activeHooks)
+            }
+            return false
+        }
 
-    closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
-    closeButton.OnEvent("Click", (*) => CloseResponseWindow(MyGui))
-    MyGui.OnEvent("Close", (*) => CloseResponseWindow(MyGui))
-    MyGui.OnEvent("Escape", (*) => CloseResponseWindow(MyGui))
-    HotIfWinActive("ahk_id " MyGui.Hwnd)
-    HotKey("^a", (*) => SelectResponseText(browser))
-    HotKey("^c", (*) => CopyResponseSelection(browser))
-    HotIfWinActive()
-    MyGui.Show("AutoSize Center")
-    browserControl.Focus()
-    MyGui.GetPos(&x, &y, &w, &h)
-    closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
-    MyGui.OnEvent("Size", ResponseGui_Size)
-    return MyGui
+        NotifyOutputRouting("Error: Unable to display response window. Falling back to paste.", , errorOptions, activeHooks)
+        return PasteResponseToTarget(text, targetHwnd, activeHooks)
+    }
 }
 
 SelectResponseText(browser) {

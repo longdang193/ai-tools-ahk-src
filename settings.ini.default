@@ -71,6 +71,8 @@ prompt_shorter
 prompt_longer
 prompt_tone_professional
 prompt_simplify
+group_german
+prompt_german_explanation
 -
 prompt_proof
 prompt_summarize
@@ -80,6 +82,10 @@ prompt_items
 prompt_code_optimize
 -
 prompt_continue
+
+[group_german]
+menu_text="&G - German"
+items=prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1
 
 ;------------------------------------------------------------------------------
 ; Prompts
@@ -131,6 +137,31 @@ menu_text="Change Tone - Professional"
 [prompt_simplify]
 prompt="Simplify the following:\n\n"
 menu_text="Simplify language"
+
+[prompt_german_natural]
+menu_text="&1 - Natural German"
+prompt="Rewrite the following text in idiomatic, natural German while preserving the original meaning and every factual detail. Output only the rewritten German text.\n\n"
+replace_selected=True
+temperature=0
+
+[prompt_german_b1_b2]
+menu_text="&2 - German B1–B2"
+prompt="Rewrite the following text in clear, accessible German at CEFR level B1–B2. Use common vocabulary and straightforward sentence structures while preserving the original meaning and every factual detail. Output only the rewritten German text.\n\n"
+replace_selected=True
+temperature=0
+
+[prompt_german_b2_c1]
+menu_text="&3 - German B2–C1"
+prompt="Rewrite the following text in precise, nuanced German at CEFR level B2–C1. Use natural phrasing and varied sentence structures while preserving the original meaning and every factual detail. Output only the rewritten German text.\n\n"
+replace_selected=True
+temperature=0
+
+[prompt_german_explanation]
+menu_text="&E - German Explanation"
+prompt="Explain the meaning, vocabulary, and important grammar in the following German text in clear English. Keep the explanation focused and distinguish literal meaning from idiomatic usage where useful.\n\n"
+response_type=popup
+replace_selected=False
+temperature=0
 
 [prompt_proof]
 prompt="Act as English proofreader.\n\nTask:\n- Review text for spelling, grammar, punctuation errors.\n- Output detailed bullet list of suggestions + modifications + reasons.\n\nMy text is the following: "

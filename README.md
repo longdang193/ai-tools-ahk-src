@@ -41,12 +41,30 @@ The default hotkeys and prompts are set to the following:
 
 `Ctrl+Shift+k` - (Prompt Menu) - Opens prompt menu to run chosen prompt on currently selected text.
 
+In the default prompt menu, press `G` to open the German submenu, then press `1` for natural German, `2` for German at B1–B2, or `3` for German at B2–C1. Press `Esc` to close the submenu without running a prompt. Press `E` for German Explanation; it remains a direct menu action and opens its response in a separate window.
+
 Auto-select hotkeys (`hotkey_1`, `hotkey_2`) optional and blank by default in `settings.ini.default`.
 
 
 ## Options
 
 The `settings.ini` file contains the settings for the script. You can edit this file to change the prompts, the API mode and model to use, and individual model settings.
+
+### Prompt groups and updating existing settings
+
+Prompt groups use a `group_*` section with a display label and a comma-separated list of prompt section names. Add the group name to `[popup_menu]` where it should appear:
+
+```ini
+[popup_menu]
+group_german
+prompt_german_explanation
+
+[group_german]
+menu_text="&G - German"
+items=prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1
+```
+
+To add the German rewrite levels to an existing installation, copy `[group_german]` and the `[prompt_german_b1_b2]` and `[prompt_german_b2_c1]` sections from `settings.ini.default`, then add `group_german` to `[popup_menu]` in the desired position. Keep your existing Natural German prompt and place it in `group_german` as the first item. If you already have a German explanation prompt such as `[prompt_explain_german]`, preserve its prompt instructions, set `menu_text="&E - German Explanation"` and `response_type=popup`, and keep that prompt's name in `[popup_menu]`. Otherwise, copy `[prompt_german_explanation]` from the default file and add it to `[popup_menu]`. Save the file, then choose **Reload settings** from the tray menu. The application does not merge or replace an existing `settings.ini`.
 
 
 **Start with windows**  

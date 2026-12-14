@@ -4,6 +4,7 @@
 ;# Globals (shared with main script)
 global _waitTooltipActive := false
 global _startTime := 0
+global _outputRoutingHooks := ""
 
 ;# Check if a Map object is empty
 MapIsEmpty(m) {
@@ -61,4 +62,29 @@ LogDebug(msg) {
             ; Silently fail if unable to write to log file
         }
     }
+}
+
+;# Copy text to the system clipboard and report whether the write succeeded
+CopyResponseToClipboard(text, hooks := "") {
+    global _outputRoutingHooks
+    activeHooks := IsObject(hooks) ? hooks : _outputRoutingHooks
+    try {
+        if (IsObject(activeHooks) && activeHooks.Has("copyToClipboard"))
+            return !!activeHooks["copyToClipboard"].Call(text)
+        A_Clipboard := text
+        return A_Clipboard == text
+    } catch {
+        return false
+    }
+}
+
+;# Display an output-routing notification (overridable in tests)
+NotifyOutputRouting(message, title := "", options := "", hooks := "") {
+    global _outputRoutingHooks
+    activeHooks := IsObject(hooks) ? hooks : _outputRoutingHooks
+    if (IsObject(activeHooks) && activeHooks.Has("notify")) {
+        activeHooks["notify"].Call(message, title, options)
+        return
+    }
+    MsgBox(message, title, options)
 }

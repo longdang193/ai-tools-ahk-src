@@ -202,6 +202,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd) {
     if IsObject(_requestMetrics)
         _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
     responseType := GetSetting(promptName, "response_type", "")
+    explicitPopup := IsExplicitPopupResponseType(responseType)
 
     context := Map(
         "mode", mode,
@@ -209,7 +210,8 @@ CallAPI(mode, promptName, prompt, input, promptEnd) {
         "input", input,
         "targetHwnd", _activeWin,
         "replaceSelected", GetSetting(promptName, "replace_selected"),
-        "showPopup", _displayResponse || responseType == "popup",
+        "explicitPopup", explicitPopup,
+        "showPopup", _displayResponse || explicitPopup,
         "provider", provider,
         "endpoint", apiEndpoint,
         "apiKey", apiKey,
@@ -521,11 +523,16 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
             }
         }
 
-        showPopup := IsObject(requestContext) ? requestContext["showPopup"] : (_displayResponse || GetSetting(promptName, "response_type", "") == "popup")
+        explicitPopup := IsObject(requestContext)
+            ? requestContext.Get("explicitPopup", false)
+            : IsExplicitPopupResponseType(GetSetting(promptName, "response_type", ""))
+        showPopup := IsObject(requestContext)
+            ? requestContext.Get("showPopup", explicitPopup)
+            : (_displayResponse || explicitPopup)
         renderStart := A_TickCount
         if showPopup {
             targetHwnd := IsObject(requestContext) ? requestContext["targetHwnd"] : _activeWin
-            if !ShowResponseWindow(text, targetHwnd) && IsObject(_requestMetrics)
+            if !ShowResponseWindow(text, targetHwnd, explicitPopup) && IsObject(_requestMetrics)
                 _requestMetrics["outcome"] := "popup_render_error"
             if IsObject(_requestMetrics)
                 _requestMetrics["render_ms"] := A_TickCount - renderStart
@@ -542,13 +549,31 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
     }
 }
 
-PasteResponseToTarget(text, targetHwnd) {
-    global WINDOW_ACTIVATION_TIMEOUT, SLEEP_BEFORE_RESTORE
+IsExplicitPopupResponseType(responseType) {
+    return StrLower(Trim(String(responseType))) == "popup"
+}
+
+PasteResponseToTarget(text, targetHwnd, hooks := "") {
+    global WINDOW_ACTIVATION_TIMEOUT, SLEEP_BEFORE_RESTORE, _outputRoutingHooks
+    activeHooks := IsObject(hooks) ? hooks : _outputRoutingHooks
+    if (IsObject(activeHooks) && activeHooks.Has("paste"))
+        return !!activeHooks["paste"].Call(text, targetHwnd)
     target := "ahk_id " targetHwnd
-    WinActivate(target)
-    if !WinWaitActive(target, , WINDOW_ACTIVATION_TIMEOUT) {
-        A_Clipboard := text
-        MsgBox "Error: Unable to activate the target window. The response is on the clipboard for manual paste."
+    activated := false
+    if (targetHwnd && WinExist(target)) {
+        try {
+            WinActivate(target)
+            activated := WinWaitActive(target, , WINDOW_ACTIVATION_TIMEOUT)
+        } catch {
+            activated := false
+        }
+    }
+    if !activated {
+        errorOptions := IsSet(MSGBOX_ERROR) ? MSGBOX_ERROR : 16
+        if CopyResponseToClipboard(text, activeHooks)
+            NotifyOutputRouting("Error: Unable to activate the target window. The response is on the clipboard for manual paste.", , "", activeHooks)
+        else
+            NotifyOutputRouting("Error: Unable to activate the target window, and copying the response to the clipboard failed.", , errorOptions, activeHooks)
         return false
     }
 
