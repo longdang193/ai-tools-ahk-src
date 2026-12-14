@@ -1,0 +1,35 @@
+{
+  "archiveName": "AI-Tools.zip",
+  "compiledEntry": "AI-Tools.exe",
+  "scriptEntry": "AI-Tools.ahk",
+  "files": [
+    "AI-Tools.exe",
+    "AI-Tools.ahk",
+    "settings.ini.default",
+    "README.md",
+    "LICENSE",
+    "lib/API.ahk",
+    "lib/Config.ahk",
+    "lib/Selection.ahk",
+    "lib/UI.ahk",
+    "lib/Utils.ahk",
+    "lib/_Cursor.ahk",
+    "lib/_MD2HTML.ahk",
+    "lib/_jxon.ahk",
+    "res/AI-Tool-AHK.gif",
+    "res/icon.ico",
+    "res/style.css",
+    "res/wait-1.ani",
+    "res/wait-2.ani"
+  ],
+  "forbiddenPatterns": [
+    "^settings\\.ini$",
+    "^settings\\.ini\\.(?!default$).+$",
+    "\\.log$",
+    "\\.result$",
+    "(^|/)\\.env(\\..+)?$",
+    "\\.(key|pem|pfx|p12)$",
+    "^(tests|openspec|docs|\\.github|\\.git|\\.claude|\\.codegraph|\\.gitnexus|\\.serena|\\.worktrees|_autohotkey)/",
+    "^(AGENTS\\.md|CLAUDE\\.md|\\.gitignore|\\.gitnexusignore)$"
+  ]
+}

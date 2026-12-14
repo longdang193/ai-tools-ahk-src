@@ -4,22 +4,39 @@
 ;# Globals (shared with main script)
 global _iMenu := ""
 global _displayResponse := false
+global _responseViewers := Map()
+global _responseHotkeyRefCounts := Map("^a", 0, "^c", 0)
+global _responseCssCache := unset
+
+;# Return popup menu configuration from active generation when pinned, otherwise parse SETTINGS_FILE
+GetPopupMenuConfiguration() {
+    global _configPinned, _configSnapshot, _configSourcePath, SETTINGS_FILE
+    if (_configPinned && IsObject(_configSnapshot) && _configSnapshot.Has("popupMenu") && _configSourcePath == SETTINGS_FILE)
+        return _configSnapshot["popupMenu"]
+    return ReadPopupMenuConfiguration()
+}
 
 ;# Parse popup_menu into validated prompt, group, and separator records.
 ReadPopupMenuConfiguration() {
     global SETTINGS_FILE
+    parsed := ParseIniSnapshot(SETTINGS_FILE)
+    if (!parsed["readable"])
+        return Map("entries", [], "diagnostics", [])
+    config := ReadPopupMenuConfigurationFromParsed(parsed)
+    for _, diagnostic in config["diagnostics"]
+        LogDebug("Warning: " diagnostic)
+    return config
+}
+
+ReadPopupMenuConfigurationFromParsed(parsed) {
     entries := []
     diagnostics := []
 
-    try {
-        menuItems := IniRead(SETTINGS_FILE, "popup_menu")
-    } catch {
+    if (!IsObject(parsed) || !parsed["sections"].Has("popup_menu"))
         return Map("entries", entries, "diagnostics", diagnostics)
-    }
 
-    loop parse menuItems, "`n" {
-        reference := Trim(A_LoopField, " `t`r")
-        if (reference == "" || SubStr(reference, 1, 1) == "#")
+    for _, reference in parsed["sections"]["popup_menu"]["rawLines"] {
+        if (reference == "")
             continue
         if (reference == "-") {
             entries.Push(Map("type", "separator"))
@@ -27,13 +44,13 @@ ReadPopupMenuConfiguration() {
         }
 
         if (SubStr(reference, 1, 6) == "group_") {
-            groupEntry := ReadPromptGroup(reference, diagnostics)
+            groupEntry := ReadPromptGroup(reference, diagnostics, parsed)
             if IsObject(groupEntry)
                 entries.Push(groupEntry)
             continue
         }
 
-        promptEntry := ReadPromptMenuEntry(reference, diagnostics)
+        promptEntry := ReadPromptMenuEntry(reference, diagnostics, "popup_menu", parsed)
         if IsObject(promptEntry)
             entries.Push(promptEntry)
     }
@@ -52,24 +69,32 @@ ReadPopupMenuConfiguration() {
     }
     entries := nonEmptyEntries
 
-    for _, diagnostic in diagnostics
-        LogDebug("Warning: " diagnostic)
-
     return Map("entries", entries, "diagnostics", diagnostics)
 }
 
-ReadPromptGroup(groupName, diagnostics) {
+ReadIniSectionField(sectionName, keyName, fallbackValue, parsed := "") {
     global SETTINGS_FILE
+    if (IsObject(parsed) && parsed["sections"].Has(StrLower(sectionName))) {
+        sec := parsed["sections"][StrLower(sectionName)]
+        keyLower := StrLower(keyName)
+        if (sec["entries"].Has(keyLower))
+            return String(sec["entries"][keyLower])
+        return fallbackValue
+    }
+    return IniRead(SETTINGS_FILE, sectionName, keyName, fallbackValue)
+}
+
+ReadPromptGroup(groupName, diagnostics, parsed := "") {
     if !(groupName ~= "^group_[A-Za-z0-9_]+$") {
         diagnostics.Push("Malformed group reference: " groupName)
         return ""
     }
 
     missing := Chr(1) "missing" Chr(1)
-    label := IniRead(SETTINGS_FILE, groupName, "menu_text", missing)
-    promptList := IniRead(SETTINGS_FILE, groupName, "items", missing)
+    label := ReadIniSectionField(groupName, "menu_text", missing, parsed)
+    promptList := ReadIniSectionField(groupName, "items", missing, parsed)
     if (label == missing || Trim(label) == "" || promptList == missing || Trim(promptList) == "") {
-        diagnostics.Push("Malformed prompt group " groupName ": menu_text and items are required")
+        diagnostics.Push("Malformed prompt group " groupName ": menu_text and items are required in [" groupName "]")
         return ""
     }
 
@@ -77,37 +102,42 @@ ReadPromptGroup(groupName, diagnostics) {
     seenPrompts := Map()
     for _, rawPromptName in StrSplit(promptList, ",") {
         promptName := Trim(rawPromptName, " `t`r")
-        if (promptName == "" || seenPrompts.Has(promptName)) {
-            diagnostics.Push("Malformed prompt reference in " groupName ": " promptName)
-            return ""
+        if (promptName == "") {
+            diagnostics.Push("Malformed prompt reference in " groupName ": empty item in items list")
+            continue
+        }
+        if (seenPrompts.Has(promptName)) {
+            diagnostics.Push("Duplicate prompt reference in " groupName ": " promptName " (skipped duplicate)")
+            continue
         }
         seenPrompts[promptName] := true
-        child := ReadPromptMenuEntry(promptName, diagnostics, groupName)
+        child := ReadPromptMenuEntry(promptName, diagnostics, groupName, parsed)
         if !IsObject(child)
-            return ""
+            continue
         children.Push(child)
     }
 
     if (children.Length == 0) {
-        diagnostics.Push("Malformed prompt group " groupName ": no prompt references")
+        diagnostics.Push("Malformed prompt group " groupName ": no valid prompt references")
         return ""
     }
     return Map("type", "group", "name", groupName, "label", label, "items", children)
 }
 
-ReadPromptMenuEntry(promptName, diagnostics, parentName := "popup_menu") {
-    global SETTINGS_FILE
+ReadPromptMenuEntry(promptName, diagnostics, parentName := "popup_menu", parsed := "") {
     if !(promptName ~= "^prompt_[A-Za-z0-9_]+$") {
         diagnostics.Push("Malformed prompt reference in " parentName ": " promptName)
         return ""
     }
     missing := Chr(1) "missing" Chr(1)
-    prompt := IniRead(SETTINGS_FILE, promptName, "prompt", missing)
+    prompt := ReadIniSectionField(promptName, "prompt", missing, parsed)
     if (prompt == missing || Trim(prompt) == "") {
-        diagnostics.Push("Missing or malformed prompt reference in " parentName ": " promptName)
+        diagnostics.Push("Missing or malformed prompt reference in " parentName ": [" promptName "] requires a non-empty 'prompt' setting")
         return ""
     }
-    label := IniRead(SETTINGS_FILE, promptName, "menu_text", promptName)
+    label := ReadIniSectionField(promptName, "menu_text", promptName, parsed)
+    if (Trim(label) == "")
+        label := promptName
     return Map("type", "prompt", "name", promptName, "label", label)
 }
 
@@ -133,38 +163,43 @@ GetDeclaredMenuAccelerator(label) {
     return Map("count", count, "key", key)
 }
 
+EscapeMenuAmpersands(label) {
+    return StrReplace(label, "&", "&&")
+}
+
 ValidatePopupMenuLevel(entries, diagnostics, levelName := "popup_menu") {
-    declared := Map()
-    conflicts := Map()
+    firstOwner := Map()
+    collisionNames := Map()
+    colliding := Map()
+    malformed := Map()
+    used := Map()
+
     for _, entry in entries {
         if (entry["type"] == "separator")
             continue
         accelerator := GetDeclaredMenuAccelerator(entry["label"])
         entry["declaredAccelerator"] := accelerator["key"]
         if (accelerator["count"] > 1 || (accelerator["count"] == 1 && accelerator["key"] == "")) {
-            conflicts[entry["name"]] := true
-            diagnostics.Push("Malformed accelerator in " entry["name"] " at " levelName)
+            malformed[entry["name"]] := true
+            diagnostics.Push("Malformed accelerator in " entry["name"] " at " levelName " ('" entry["label"] "'); keeping item mouse-selectable without accelerator")
         } else if (accelerator["count"] == 1) {
             key := accelerator["key"]
-            if !declared.Has(key)
-                declared[key] := []
-            declared[key].Push(entry["name"])
+            if !firstOwner.Has(key) {
+                firstOwner[key] := entry["name"]
+                used[key] := true
+            } else {
+                colliding[entry["name"]] := key
+                if !collisionNames.Has(key)
+                    collisionNames[key] := [firstOwner[key]]
+                collisionNames[key].Push(entry["name"])
+            }
         }
     }
 
-    for key, names in declared {
-        if (names.Length < 2)
-            continue
-        for _, name in names
-            conflicts[name] := true
-        diagnostics.Push("Conflicting accelerator &" key " at " levelName ": " JoinArray(names, ", "))
+    for key, names in collisionNames {
+        diagnostics.Push("Conflicting accelerator &" key " at " levelName ": " JoinArray(names, ", ") " (kept '" firstOwner[key] "'; remaining entries stay mouse-selectable without &" key ")")
     }
 
-    used := Map()
-    for key, names in declared {
-        if (names.Length == 1)
-            used[key] := true
-    }
     filtered := []
     autoIndex := 1
     for _, entry in entries {
@@ -172,8 +207,12 @@ ValidatePopupMenuLevel(entries, diagnostics, levelName := "popup_menu") {
             filtered.Push(entry)
             continue
         }
-        if conflicts.Has(entry["name"])
+        if (malformed.Has(entry["name"]) || colliding.Has(entry["name"])) {
+            entry["label"] := EscapeMenuAmpersands(StripMenuAccelerators(entry["label"]))
+            entry["declaredAccelerator"] := ""
+            filtered.Push(entry)
             continue
+        }
         if (entry["declaredAccelerator"] == "") {
             loop 36 {
                 key := GetAutomaticMenuAccelerator(autoIndex)
@@ -213,7 +252,7 @@ JoinArray(items, delimiter) {
 
 GetPopupMenuPromptNames() {
     names := []
-    for _, item in BuildReviewPromptItems(ReadPopupMenuConfiguration()["entries"])
+    for _, item in BuildReviewPromptItems(GetPopupMenuConfiguration()["entries"])
         names.Push(item["promptName"])
     return names
 }
@@ -227,6 +266,21 @@ BuildReviewPromptItems(entries) {
             for _, child in entry["items"]
                 items.Push(Map("promptName", child["name"], "label", StripMenuAccelerators(child["label"])))
         }
+    }
+    return items
+}
+
+;# Build review prompt list while preserving an invoked prompt absent from popup_menu
+BuildReviewPromptList(entries, initialPromptName := "") {
+    items := BuildReviewPromptItems(entries)
+    if (initialPromptName != "" && FindReviewPromptIndex(items, initialPromptName) == 0) {
+        rawLabel := GetSetting(initialPromptName, "menu_text", initialPromptName)
+        cleanLabel := StripMenuAccelerators(String(rawLabel))
+        if (Trim(cleanLabel) == "")
+            cleanLabel := initialPromptName
+        items.Push(Map("promptName", initialPromptName, "label", cleanLabel))
+    } else if (items.Length == 0) {
+        items.Push(Map("promptName", initialPromptName, "label", initialPromptName))
     }
     return items
 }
@@ -276,95 +330,96 @@ StripMenuAccelerators(label) {
 ;# Review prompt + selected text before sending to API
 ; Returns Map with keys: cancelled, promptName, templateText, selectedText, extraContext
 ShowReviewBeforeSend(initialPromptName, selectedText) {
-    items := BuildReviewPromptItems(ReadPopupMenuConfiguration()["entries"])
-    labels := []
-    for _, item in items
-        labels.Push(item["label"])
-
-    ; Fallback: ensure at least initial prompt exists
-    if (items.Length == 0) {
-        items.Push(Map("promptName", initialPromptName, "label", initialPromptName))
-        labels.Push(initialPromptName)
-    }
-
-    ; Pick initial index
-    initialIndex := FindReviewPromptIndex(items, initialPromptName)
-    if (initialIndex == 0)
-        initialIndex := 1
-
-    result := Map("cancelled", true)
-
-    ; Use relative layout (no hard-coded y math) so row-count changes never overlap.
-    reviewGui := Gui("", "Review Before Send")
-    reviewGui.MarginX := 12
-    reviewGui.MarginY := 12
-    reviewGui.SetFont("s9", "Segoe UI")
-
-    txtHint := reviewGui.Add("Text", "w720", "Edits not saved to settings.ini")
-
-    reviewGui.Add("Text", "xm w720", "Template")
-    ddl := reviewGui.Add("DropDownList", "xm w720 Choose" initialIndex, labels)
-
-    reviewGui.Add("Text", "xm w720", "Template text")
-    editTemplate := reviewGui.Add("Edit", "xm w720 r5 -Wrap", "")
-
-    reviewGui.Add("Text", "xm w720", "Selected text")
-    editSelected := reviewGui.Add("Edit", "xm w720 r5 -Wrap", selectedText)
-
-    reviewGui.Add("Text", "xm w720", "Extra context")
-    editExtra := reviewGui.Add("Edit", "xm w720 r5 -Wrap", "")
-
-    btnSend := reviewGui.Add("Button", "xm w110 Default", "Send")
-    btnCopy := reviewGui.Add("Button", "x+10 w110", "Copy")
-    btnCancel := reviewGui.Add("Button", "x+10 w110", "Cancel")
-
-    LoadTemplate(idx) {
-        promptName := items[idx]["promptName"]
-        editTemplate.Value := GetSetting(promptName, "prompt", "")
-    }
-
-    ddl.OnEvent("Change", (*) => LoadTemplate(ddl.Value))
-
-    btnSend.OnEvent("Click", (*) => (
-        result["cancelled"] := false,
-        result["promptName"] := items[ddl.Value]["promptName"],
-        result["templateText"] := editTemplate.Value,
-        result["selectedText"] := editSelected.Value,
-        result["extraContext"] := editExtra.Value,
-        reviewGui.Destroy()
-    ))
-
-    btnCopy.OnEvent("Click", (*) => (
-        A_Clipboard := (
-            editTemplate.Value
-            . editSelected.Value
-            . (editExtra.Value != "" ? "`n`nExtra context:`n" editExtra.Value : "")
-            . GetSetting(items[ddl.Value]["promptName"], "prompt_end", "")
-        ),
-        ToolTip("Copied"),
-        SetTimer(() => ToolTip(), -1000)
-    ))
-
-    CancelNow(*) {
-        result["cancelled"] := true
-        reviewGui.Destroy()
-    }
-
-    btnCancel.OnEvent("Click", CancelNow)
-    reviewGui.OnEvent("Escape", CancelNow)
-    reviewGui.OnEvent("Close", CancelNow)
-
-    ; Initial load
-    LoadTemplate(initialIndex)
-
-    reviewGui.Show("AutoSize Center")
-    ; Block until user closes window (Send/Cancel destroys GUI)
+    global _reviewActive
+    _reviewActive := true
     try {
-        WinWaitClose("ahk_id " reviewGui.Hwnd)
-    } catch {
-        ; ignore
+        items := BuildReviewPromptList(GetPopupMenuConfiguration()["entries"], initialPromptName)
+        labels := []
+        for _, item in items
+            labels.Push(item["label"])
+
+        ; Pick initial index (always retains initialPromptName when valid)
+        initialIndex := FindReviewPromptIndex(items, initialPromptName)
+        if (initialIndex == 0)
+            initialIndex := 1
+
+        result := Map("cancelled", true)
+
+        ; Use relative layout (no hard-coded y math) so row-count changes never overlap.
+        reviewGui := Gui("", "Review Before Send")
+        reviewGui.MarginX := 12
+        reviewGui.MarginY := 12
+        reviewGui.SetFont("s9", "Segoe UI")
+
+        txtHint := reviewGui.Add("Text", "w720", "Edits not saved to settings.ini")
+
+        reviewGui.Add("Text", "xm w720", "Template")
+        ddl := reviewGui.Add("DropDownList", "xm w720 Choose" initialIndex, labels)
+
+        reviewGui.Add("Text", "xm w720", "Template text")
+        editTemplate := reviewGui.Add("Edit", "xm w720 r5 -Wrap", "")
+
+        reviewGui.Add("Text", "xm w720", "Selected text")
+        editSelected := reviewGui.Add("Edit", "xm w720 r5 -Wrap", selectedText)
+
+        reviewGui.Add("Text", "xm w720", "Extra context")
+        editExtra := reviewGui.Add("Edit", "xm w720 r5 -Wrap", "")
+
+        btnSend := reviewGui.Add("Button", "xm w110 Default", "Send")
+        btnCopy := reviewGui.Add("Button", "x+10 w110", "Copy")
+        btnCancel := reviewGui.Add("Button", "x+10 w110", "Cancel")
+
+        LoadTemplate(idx) {
+            promptName := items[idx]["promptName"]
+            editTemplate.Value := GetSetting(promptName, "prompt", "")
+        }
+
+        ddl.OnEvent("Change", (*) => LoadTemplate(ddl.Value))
+
+        btnSend.OnEvent("Click", (*) => (
+            result["cancelled"] := false,
+            result["promptName"] := items[ddl.Value]["promptName"],
+            result["templateText"] := editTemplate.Value,
+            result["selectedText"] := editSelected.Value,
+            result["extraContext"] := editExtra.Value,
+            reviewGui.Destroy()
+        ))
+
+        btnCopy.OnEvent("Click", (*) => (
+            A_Clipboard := (
+                editTemplate.Value
+                . editSelected.Value
+                . (editExtra.Value != "" ? "`n`nExtra context:`n" editExtra.Value : "")
+                . GetSetting(items[ddl.Value]["promptName"], "prompt_end", "")
+            ),
+            ToolTip("Copied"),
+            SetTimer(() => ToolTip(), -1000)
+        ))
+
+        CancelNow(*) {
+            result["cancelled"] := true
+            reviewGui.Destroy()
+        }
+
+        btnCancel.OnEvent("Click", CancelNow)
+        reviewGui.OnEvent("Escape", CancelNow)
+        reviewGui.OnEvent("Close", CancelNow)
+
+        ; Initial load
+        LoadTemplate(initialIndex)
+
+        reviewGui.Show("AutoSize Center")
+        ; Block until user closes window (Send/Cancel destroys GUI)
+        try {
+            WinWaitClose("ahk_id " reviewGui.Hwnd)
+        } catch {
+            ; ignore
+        }
+        return result
+    } finally {
+        _reviewActive := false
+        SchedulePendingReloadIfIdle()
     }
-    return result
 }
 
 ;# Show popup menu at cursor
@@ -373,16 +428,19 @@ ShowPopupMenu() {
     _iMenu.Show()
 }
 
-;# Initialize popup menu from settings
+;# Initialize popup menu from active configuration generation
 InitPopupMenu() {
-    global _iMenu, _displayResponse, SETTINGS_FILE
-    _iMenu := Menu()
+    global _iMenu, _displayResponse
+    newMenu := Menu()
 
-    _iMenu.add "&`` - Display response in new window", MenuNewWindowCheckHandler
-    _iMenu.Add  ; Add a separator line.
+    newMenu.add "&`` - Display response in new window", MenuNewWindowCheckHandler
+    if (_displayResponse)
+        newMenu.Check "&`` - Display response in new window"
+    newMenu.Add  ; Add a separator line.
 
-    configuration := ReadPopupMenuConfiguration()
-    AddPromptMenuEntries(_iMenu, configuration["entries"])
+    configuration := GetPopupMenuConfiguration()
+    AddPromptMenuEntries(newMenu, configuration["entries"])
+    _iMenu := newMenu
 }
 
 AddPromptMenuEntries(parentMenu, entries, dispatchFn := "") {
@@ -456,11 +514,9 @@ OpenSettings(*) {
     Run A_ScriptDir . "/settings.ini"
 }
 
-;# Reload settings from file
+;# Reload settings from file using the unified validated reload lifecycle
 ReloadSettings(*) {
-    TrayTip("Reload Settings", "Reloading settings...", TRAY_TIP_DURATION)
-    ReloadSettingsCache()
-    InitPopupMenu()
+    RequestSettingsReload("manual")
 }
 
 ;# Handle response window resize
@@ -485,44 +541,167 @@ ResponseGui_Size(thisGui, MinMax, Width, Height) {
     }
 }
 
-CreateResponseViewer(text) {
-    MyGui := ""
-    hotkeysBound := false
+IsResponseViewerWindowActive(*) {
+    global _responseViewers
+    hwnd := WinActive("A")
+    return hwnd && _responseViewers.Has(hwnd)
+}
+
+HandleResponseSelectAllHotkey(*) {
+    global _responseViewers
+    hwnd := WinActive("A")
+    if (hwnd && _responseViewers.Has(hwnd))
+        SelectResponseText(_responseViewers[hwnd]["browser"])
+}
+
+HandleResponseCopyHotkey(*) {
+    global _responseViewers
+    hwnd := WinActive("A")
+    if (hwnd && _responseViewers.Has(hwnd))
+        CopyResponseSelection(_responseViewers[hwnd]["browser"])
+}
+
+RegisterResponseHotkey(key, handler) {
+    global _responseHotkeyRefCounts
+    current := _responseHotkeyRefCounts.Get(key, 0)
+    if (current == 0) {
+        HotIf(IsResponseViewerWindowActive)
+        try {
+            HotKey(key, handler, "On")
+        } finally {
+            HotIf()
+        }
+    }
+    _responseHotkeyRefCounts[key] := current + 1
+}
+
+UnregisterResponseHotkey(key) {
+    global _responseHotkeyRefCounts
+    current := _responseHotkeyRefCounts.Get(key, 0)
+    if (current <= 0)
+        return
+    next := current - 1
+    _responseHotkeyRefCounts[key] := next
+    if (next == 0) {
+        HotIf(IsResponseViewerWindowActive)
+        try {
+            HotKey(key, "Off")
+        } finally {
+            HotIf()
+        }
+    }
+}
+
+RegisterViewerEvent(viewer, targetObj, eventName, handler) {
+    targetObj.OnEvent(eventName, handler)
+    viewer["events"].Push(Map("obj", targetObj, "name", eventName, "fn", handler))
+}
+
+MaybeInjectViewerInitFailure(hooks, stageName) {
+    if (IsObject(hooks) && hooks.Get("failAt", "") == stageName)
+        throw Error("Simulated response viewer failure at stage: " stageName)
+}
+
+CleanupResponseViewerRecord(viewer, *) {
+    global _responseViewers
+    if (!IsObject(viewer) || viewer.Get("closed", false))
+        return
+    viewer["closed"] := true
+
+    hwnd := viewer.Get("hwnd", 0)
+    if (hwnd && _responseViewers.Has(hwnd))
+        _responseViewers.Delete(hwnd)
+
+    if (viewer.Has("hotkeys")) {
+        for _, key in viewer["hotkeys"] {
+            try UnregisterResponseHotkey(key)
+        }
+        viewer["hotkeys"] := []
+    }
+
+    if (viewer.Has("events")) {
+        for _, ev in viewer["events"] {
+            try ev["obj"].OnEvent(ev["name"], ev["fn"], 0)
+        }
+        viewer["events"] := []
+    }
+
+    browser := viewer.Get("browser", "")
+    if (IsObject(browser)) {
+        try browser.Stop()
+    }
+    viewer["browser"] := ""
+    viewer["browserControl"] := ""
+
+    guiObj := viewer.Get("gui", "")
+    viewer["gui"] := ""
+    if (IsObject(guiObj)) {
+        try guiObj.Destroy()
+    }
+}
+
+CreateResponseViewer(text, hooks := "") {
+    global _responseViewers, RESPONSE_WINDOW_WIDTH, RESPONSE_WINDOW_HEIGHT, RESPONSE_BUTTON_WIDTH, RESPONSE_BUTTON_OFFSET
+    viewer := Map(
+        "hwnd", 0,
+        "gui", "",
+        "browserControl", "",
+        "browser", "",
+        "events", [],
+        "hotkeys", [],
+        "closed", false
+    )
     try {
         MyGui := Gui(, "Response")
+        viewer["gui"] := MyGui
+        viewer["hwnd"] := MyGui.Hwnd
         MyGui.SetFont("s13")
         MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+        MaybeInjectViewerInitFailure(hooks, "gui")
 
         browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
+        viewer["browserControl"] := browserControl
         browser := browserControl.Value
         if !IsObject(browser)
             throw Error("Response browser control could not be initialized")
+        viewer["browser"] := browser
+        MaybeInjectViewerInitFailure(hooks, "activex")
+
         browser.Navigate("about:blank")
+        MaybeInjectViewerInitFailure(hooks, "navigate")
+
         options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
         html := make_html(text, options, false)
         browser.document.write(html)
+        try browser.document.close()
+        MaybeInjectViewerInitFailure(hooks, "write")
 
         closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
-        closeButton.OnEvent("Click", (*) => CloseResponseWindow(MyGui))
-        MyGui.OnEvent("Close", (*) => CloseResponseWindow(MyGui))
-        MyGui.OnEvent("Escape", (*) => CloseResponseWindow(MyGui))
-        HotIfWinActive("ahk_id " MyGui.Hwnd)
-        HotKey("^a", (*) => SelectResponseText(browser))
-        HotKey("^c", (*) => CopyResponseSelection(browser))
-        HotIfWinActive()
-        hotkeysBound := true
+        closeHandler := CleanupResponseViewerRecord.Bind(viewer)
+        RegisterViewerEvent(viewer, closeButton, "Click", closeHandler)
+        RegisterViewerEvent(viewer, MyGui, "Close", closeHandler)
+        RegisterViewerEvent(viewer, MyGui, "Escape", closeHandler)
+
+        MaybeInjectViewerInitFailure(hooks, "before_hotkeys")
+        RegisterResponseHotkey("^a", HandleResponseSelectAllHotkey)
+        viewer["hotkeys"].Push("^a")
+        MaybeInjectViewerInitFailure(hooks, "hotkey_a")
+
+        RegisterResponseHotkey("^c", HandleResponseCopyHotkey)
+        viewer["hotkeys"].Push("^c")
+        MaybeInjectViewerInitFailure(hooks, "hotkey_c")
+
+        _responseViewers[viewer["hwnd"]] := viewer
+
         MyGui.Show("AutoSize Center")
+        MaybeInjectViewerInitFailure(hooks, "show")
         browserControl.Focus()
         MyGui.GetPos(&x, &y, &w, &h)
         closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
-        MyGui.OnEvent("Size", ResponseGui_Size)
+        RegisterViewerEvent(viewer, MyGui, "Size", ResponseGui_Size)
         return MyGui
     } catch as e {
-        HotIfWinActive()
-        if (hotkeysBound && IsObject(MyGui))
-            try ReleaseResponseHotkeys(MyGui.Hwnd)
-        if IsObject(MyGui)
-            try MyGui.Destroy()
+        CleanupResponseViewerRecord(viewer)
         throw e
     }
 }
@@ -537,7 +716,7 @@ ShowResponseWindow(text, targetHwnd := unset, explicitPopup := false, hooks := "
     try {
         if (IsObject(activeHooks) && activeHooks.Has("createViewer"))
             return activeHooks["createViewer"].Call(text)
-        return CreateResponseViewer(text)
+        return CreateResponseViewer(text, activeHooks)
     } catch as e {
         LogDebug "Warning: Unable to display response window: " e.Message
         if explicitPopup {
@@ -568,25 +747,61 @@ CopyResponseSelection(browser) {
 }
 
 ReleaseResponseHotkeys(hwnd) {
-    HotIfWinActive("ahk_id " hwnd)
-    HotKey("^a", "Off")
-    HotKey("^c", "Off")
-    HotIfWinActive()
+    global _responseViewers
+    if (hwnd && _responseViewers.Has(hwnd)) {
+        viewer := _responseViewers[hwnd]
+        for _, key in viewer["hotkeys"] {
+            try UnregisterResponseHotkey(key)
+        }
+        viewer["hotkeys"] := []
+    }
 }
 
 CloseResponseWindow(gui) {
-    ReleaseResponseHotkeys(gui.Hwnd)
-    gui.Destroy()
+    global _responseViewers
+    if !IsObject(gui)
+        return
+    hwnd := 0
+    try hwnd := gui.Hwnd
+    if (hwnd && _responseViewers.Has(hwnd)) {
+        CleanupResponseViewerRecord(_responseViewers[hwnd])
+        return
+    }
+    try gui.Destroy()
+}
+
+CloseAllResponseWindows() {
+    global _responseViewers
+    pending := []
+    for _, viewer in _responseViewers
+        pending.Push(viewer)
+    for _, viewer in pending
+        CleanupResponseViewerRecord(viewer)
+}
+
+GetActiveResponseViewerCount() {
+    global _responseViewers
+    return _responseViewers.Count
+}
+
+GetResponseHotkeyRefCount(key) {
+    global _responseHotkeyRefCounts
+    return _responseHotkeyRefCounts.Get(key, 0)
+}
+
+InvalidateResponseCSSCache() {
+    global _responseCssCache
+    _responseCssCache := unset
 }
 
 GetResponseCSS() {
-    static css := unset
-    if !IsSet(css) {
+    global _responseCssCache
+    if !IsSet(_responseCssCache) {
         try {
-            css := FileRead(A_ScriptDir "\res\style.css")
+            _responseCssCache := FileRead(A_ScriptDir "\res\style.css")
         } catch {
-            css := ""
+            _responseCssCache := ""
         }
     }
-    return css
+    return _responseCssCache
 }

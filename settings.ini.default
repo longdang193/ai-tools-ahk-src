@@ -8,6 +8,7 @@
 default_api_key=
 default_api_key_gemini=
 confirm_before_send=true
+unverified_target_policy=popup
 
 ;------------------------------------------------------------------------------
 ; Hotkeys  
@@ -30,9 +31,12 @@ menu_hotkey     = ^+k
 ; Misc. Settings
 ;----------------
 ; default_mode      : (Required) The default mode to use for the prompt
-; reload_on_change  : (Optional:True/False:Defult True) If true, the script will
+; reload_on_change  : (Optional:True/False:Default False) If true, the script will
 ;                      reload the settings.ini file if it is changed  
-; cursor_wait_file  : (Optional) The mouse cursor when waiting for response 
+; wait_cursor       : (Optional:True/False:Default False) If true, replaces system
+;                      cursors while waiting; disabled by default (uses tooltip)
+; cursor_wait_file  : (Optional) The mouse cursor when waiting for response; setting
+;                      this also enables cursor replacement unless wait_cursor=false
 ; debug             : (Optional) Enable writting debug logs to ./debug.log file
 ; timeout           : (Optional) The number of seconds to wait for API response
 ; connect_timeout   : (Optional) The number of seconds to wait for connection
@@ -51,6 +55,7 @@ max_retries       = 2
 retry_initial_delay = 1000
 retry_max_delay   = 8000
 request_deadline  = 300000
+;wait_cursor = false
 ;cursor_wait_file = res/wait-1.ani
 ;debug=true
 

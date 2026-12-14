@@ -140,7 +140,11 @@ if not (FileExist(SETTINGS_FILE)) {
         ExitApp
     }
 }
-RestoreCursor()
+global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "")
+global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu)
+
+OnExit(HandleApplicationExit)
+SetHotkeySyncCallback(SyncApplicationHotkeys)
 
 ;# Initialize configuration from modules
 InitConfig()
@@ -153,71 +157,125 @@ InitPopupMenu()
 InitTrayMenu()
 
 ;# Setup hotkeys
+ApplyInitialHotkeys()
 
-try {
-    hotkey1 := GetSetting("settings", "hotkey_1")
-    if (hotkey1 != "") {
-        try {
-            HotKey hotkey1, RunAutoPrompt
-        } catch as e {
-            MsgBox("Error setting hotkey_1 '" hotkey1 "': " e.Message, , MSGBOX_ERROR)
-        }
-    }
-} catch as e {
-    MsgBox("Error reading hotkey_1 setting: " e.Message, , MSGBOX_ERROR)
+HandleApplicationExit(exitReason, exitCode) {
+    SetTimer(CheckSettings, 0)
+    SetTimer(CheckPendingReload, 0)
+    ClearWaitTooltip()
+    RestoreCursor()
+    CloseAllResponseWindows()
 }
 
-try {
-    hotkey2 := GetSetting("settings", "hotkey_2")
-    if (hotkey2 != "") {
+ApplyInitialHotkeys() {
+    global _registeredHotkeys, _hotkeyHandlers, MSGBOX_ERROR
+    for hkName, handler in _hotkeyHandlers {
         try {
-            HotKey hotkey2, RunPopupMenuWithSelection
+            hkVal := Trim(String(GetSetting("settings", hkName, "")))
+            if (hkVal != "") {
+                try {
+                    HotKey(hkVal, handler, "On")
+                    _registeredHotkeys[hkName] := hkVal
+                } catch as e {
+                    MsgBox("Error setting " hkName " '" hkVal "': " e.Message, , MSGBOX_ERROR)
+                }
+            }
         } catch as e {
-            MsgBox("Error setting hotkey_2 '" hotkey2 "': " e.Message, , MSGBOX_ERROR)
+            MsgBox("Error reading " hkName " setting: " e.Message, , MSGBOX_ERROR)
         }
     }
-} catch as e {
-    MsgBox("Error reading hotkey_2 setting: " e.Message, , MSGBOX_ERROR)
 }
 
-try {
-    menuHotkey := GetSetting("settings", "menu_hotkey")
-    if (menuHotkey != "") {
-        try {
-            HotKey menuHotkey, RunPopupMenu
-        } catch as e {
-            MsgBox("Error setting menu_hotkey '" menuHotkey "': " e.Message, , MSGBOX_ERROR)
+SyncApplicationHotkeys(candidateHotkeys) {
+    global _registeredHotkeys, _hotkeyHandlers
+    disabledOld := []
+    enabledNew := []
+
+    try {
+        for hkName, handler in _hotkeyHandlers {
+            oldKey := _registeredHotkeys.Get(hkName, "")
+            newKey := Trim(String(candidateHotkeys.Get(hkName, "")))
+            if (oldKey != "" && StrLower(oldKey) != StrLower(newKey)) {
+                try HotKey(oldKey, "Off")
+                disabledOld.Push(Map("name", hkName, "key", oldKey, "handler", handler))
+            }
         }
+
+        for hkName, handler in _hotkeyHandlers {
+            oldKey := _registeredHotkeys.Get(hkName, "")
+            newKey := Trim(String(candidateHotkeys.Get(hkName, "")))
+            if (newKey != "" && (StrLower(oldKey) != StrLower(newKey))) {
+                HotKey(newKey, handler, "On")
+                enabledNew.Push(Map("name", hkName, "key", newKey))
+            }
+        }
+
+        for hkName, handler in _hotkeyHandlers
+            _registeredHotkeys[hkName] := Trim(String(candidateHotkeys.Get(hkName, "")))
+        return Map("ok", true)
+    } catch as e {
+        for _, item in enabledNew {
+            try HotKey(item["key"], "Off")
+        }
+        for _, item in disabledOld {
+            try HotKey(item["key"], item["handler"], "On")
+        }
+        return Map("ok", false, "error", "Invalid hotkey configuration: " e.Message)
     }
-} catch as e {
-    MsgBox("Error reading menu_hotkey setting: " e.Message, , MSGBOX_ERROR)
 }
 
 RunAutoPrompt(*) {
-    global _running
-    if (_running) {
+    global _running, _captureActive
+    if (_running || _captureActive) {
         ToolTip("Request already in progress. Please wait for it to complete.")
         SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
         return
     }
-    PromptHandler(GetSetting("settings", "hotkey_1_prompt"), false, SelectText())
+    _captureActive := true
+    try {
+        captured := SelectText()
+    } finally {
+        _captureActive := false
+        SchedulePendingReloadIfIdle()
+    }
+    PromptHandler(GetSetting("settings", "hotkey_1_prompt"), false, captured)
+    SchedulePendingReloadIfIdle()
 }
 
 RunPopupMenuWithSelection(*) {
-    global _running, _pendingSelection, _pendingSelectionReady
-    if (_running) {
+    global _running, _captureActive, _popupMenuOpen, _pendingSelection, _pendingSelectionReady
+    if (_running || _captureActive) {
         ToolTip("Request already in progress. Please wait for it to complete.")
         SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
         return
     }
-    _pendingSelection := SelectText()
-    _pendingSelectionReady := true
-    ShowPopupMenu()
+    _captureActive := true
+    try {
+        _pendingSelection := SelectText()
+        _pendingSelectionReady := true
+    } finally {
+        _captureActive := false
+    }
+    _popupMenuOpen := true
+    try {
+        ShowPopupMenu()
+    } finally {
+        _popupMenuOpen := false
+        _pendingSelection := ""
+        _pendingSelectionReady := false
+        SchedulePendingReloadIfIdle()
+    }
 }
 
 RunPopupMenu(*) {
-    global _pendingSelection, _pendingSelectionReady
+    global _popupMenuOpen, _pendingSelection, _pendingSelectionReady
     _pendingSelection := ""
     _pendingSelectionReady := false
-    ShowPopupMenu()
+    _popupMenuOpen := true
+    try {
+        ShowPopupMenu()
+    } finally {
+        _popupMenuOpen := false
+        SchedulePendingReloadIfIdle()
+    }
 }

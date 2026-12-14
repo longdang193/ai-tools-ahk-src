@@ -9,8 +9,9 @@
 #Include ..\lib\Selection.ahk
 #Include ..\lib\UI.ahk
 
-SETTINGS_FILE := A_ScriptDir "\runtime-checks.ini"
-RESULT_FILE := A_ScriptDir "\runtime-checks-result.txt"
+testId := A_TickCount "-" DllCall("GetCurrentProcessId", "UInt")
+SETTINGS_FILE := A_ScriptDir "\runtime-checks-" testId ".ini"
+RESULT_FILE := A_ScriptDir "\runtime-checks-" testId ".result"
 if FileExist(SETTINGS_FILE)
     FileDelete(SETTINGS_FILE)
 if FileExist(RESULT_FILE)

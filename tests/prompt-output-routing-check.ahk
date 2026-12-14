@@ -284,7 +284,7 @@ WriteBaseIni(port) {
     if FileExist(SETTINGS_FILE)
         FileDelete(SETTINGS_FILE)
     ReloadSettingsCache()
-    ini := "[settings]`ndefault_api_key=local-test-key`nmax_retries=0`nretry_initial_delay=50`nretry_max_delay=50`nrequest_deadline=8000`ntimeout=5`nconnect_timeout=1`nsend_timeout=1`n"
+    ini := "[settings]`ndebug=true`ndefault_api_key=local-test-key`nmax_retries=0`nretry_initial_delay=50`nretry_max_delay=50`nrequest_deadline=8000`ntimeout=5`nconnect_timeout=1`nsend_timeout=1`n"
     ini .= "[local_test_mode]`nendpoint=http://127.0.0.1:" port "/generate`nmodel=local-test`nmax_tokens=50`ntemperature=0.1`ntop_p=1`napi_key=local-test-key`n"
     ini .= "[prompt_explicit]`nreplace_selected=true`nresponse_type=popup`n"
     ini .= "[prompt_explicit_append]`nreplace_selected=false`nresponse_start=::`nresponse_type=popup`n"

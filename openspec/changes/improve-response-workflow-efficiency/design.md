@@ -45,3 +45,39 @@ Use Windows AutoHotkey v2 validation for COM, clipboard formats/ownership, focus
 - Confirm the provider's idempotency/retry semantics and `Retry-After` behavior, including the configured 9Router route.
 - Agree on settings names and units for any new retry/deadline controls before exposing them.
 - Choose prompt-specific output budgets only after reviewing actual prompt requirements and truncation behavior; preserve long-input work.
+
+## Refactoring and optimization review follow-up
+
+The static review of revision `e7e8a3292f7bee0394ffcc40efea04b41c617e74` identifies additional requirements and hypotheses. These are specification inputs, not verified runtime defects or measured gains. Preserve the existing INI format, native menus, one-request-at-a-time behavior, asynchronous HTTP transport, provider/model selection, and inference settings.
+
+### Configuration and reload ownership
+
+Load, normalize, and validate settings through one configuration boundary and publish a coherent snapshot for menus, prompts, selection mappings, and provider settings. Missing-key fallback behavior must remain caller-correct. A request captures all behavior-affecting values at creation; reloads apply to later requests only. Prefer a validated restart-based reload while idle if it can safely preserve or defer around active capture, review, requests, and open response windows. Do not discard unfinished review content or silently replace user settings. Keep the existing per-prompt `confirm_before_send` capability; a false global default is a user preference recommendation, not an approved migration or default change.
+
+### Safe output target and source text
+
+Capture a lightweight editing-target context (window, process, focused control where available, and selection identity only where reliably obtainable) and validate it immediately before paste. A changed target must never receive automatic paste. For unverifiable targets, define an explicit configurable policy with recoverable response-window or clipboard paths; HWND/process equality alone is insufficient proof of selection identity. Keep original input, edited/review input, and API-only extra context distinct. Define which source text append-style output uses before implementation.
+
+### Input latency, clipboard, and wait indicator
+
+Measure selection/capture and paste stages before changing fixed waits. Preserve full-format clipboard restoration and conservative ownership checks; sequence numbers are interference evidence, not proof of which process wrote clipboard contents. Cache normalized selection mappings and avoid unnecessary metadata queries only where compatibility is preserved. Make global cursor replacement opt-in, retain explicitly configured cursor behavior, and restore only resources the application acquired.
+
+### Provider and transport boundaries
+
+Refactor incrementally around configuration, request lifecycle, transport, provider wire formats, selection, and UI ownership; create modules only when they reduce coupling. Validate current provider correctness findings against supported contracts: configured model must agree between Gemini endpoint and body, applicable Gemini final text parts must be combined without internal/reasoning content, supported OpenAI-compatible parameters must be serialized or unused options removed, authentication headers must match provider/proxy requirements, and numeric settings must be validated consistently. Do not change model selection or inference tuning. Preserve bounded retries, one deadline, `Retry-After`, and no blind replay after ambiguous acceptance; harden malformed retry guidance and timeout bounds without adopting unverified values.
+
+### Viewer resources and delivery automation
+
+Track each response-viewer resource as it is acquired so partial initialization failures and close paths release exactly what was registered. Audit rendered AI text and external resource loading as a security review item, not as a confirmed vulnerability. Measure cold/warm initialization and repeated-operation resource use before considering viewer reuse; keep multiple independent response windows by default. Add deterministic Windows CI checks using fixtures and a local mock endpoint, with interactive GUI checks outside flaky hosted gates. Package only an explicit distribution allowlist and verify archive contents; exclude private settings, credentials, development metadata, and tests.
+
+### Performance evidence
+
+Attach timing/outcome data to the request context from action invocation, including capture and early terminal paths. Keep user review duration separate from machine processing. Emit bounded metadata-only diagnostics, with no prompt, selected text, generated content, credential, or raw body by default. Compare pinned baseline and changed revisions under equivalent settings using sample counts, median, and P95; use local mock transport to isolate application overhead and real editor workflows for end-to-end safety. Do not claim percentage improvements before measurement.
+
+### Unresolved design choices
+
+- Define the policy for a target whose exact selection identity cannot be verified, including default and user-configurable recovery behavior.
+- Define append-style output semantics when Review Before Send changes input or adds API-only context.
+- Choose restart-based versus transactional reload after accounting for open response windows and unsaved review state.
+- Validate supported provider/proxy header and Gemini response-part contracts before changing wire behavior.
+- Establish baseline scenarios, sampling counts, and practical acceptance thresholds before claiming local performance improvement.

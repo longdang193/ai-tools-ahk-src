@@ -35,3 +35,26 @@ Selectable response behavior MUST preserve Markdown appearance, Unicode, meaning
 
 - **WHEN** a response containing headings, paragraphs, lists, code, links, or non-ASCII text is displayed
 - **THEN** its existing presentation and navigation remain usable and its content can be selected as text
+
+### Requirement: Release viewer resources on every path
+
+The response viewer MUST track each acquired GUI, browser, event, and hotkey resource individually. Normal close and partial initialization failure MUST release every acquired resource exactly once. Reuse or pooling MUST NOT be introduced unless repeated-operation measurements justify retained resources; multiple independently open responses MUST remain supported by default.
+
+#### Scenario: Viewer initialization fails partway through
+
+- **WHEN** creation fails after one or more viewer resources have been acquired
+- **THEN** all acquired resources are released and no viewer hotkey remains registered
+
+#### Scenario: Repeated viewers are opened and closed
+
+- **WHEN** response viewers are opened and closed repeatedly
+- **THEN** their callbacks, hotkeys, browser objects, and handles do not accumulate after close
+
+### Requirement: Treat generated response HTML as untrusted
+
+Before changing the renderer, the application MUST verify how generated Markdown is converted to HTML, whether active content can execute, and whether external resources can load. Renderer changes MUST preserve safe display behavior and MUST NOT claim a confirmed vulnerability without evidence.
+
+#### Scenario: Response contains active or external content
+
+- **WHEN** generated content includes markup that could execute or request external resources
+- **THEN** the renderer's behavior is covered by a documented security check and content does not gain capabilities beyond the accepted display policy

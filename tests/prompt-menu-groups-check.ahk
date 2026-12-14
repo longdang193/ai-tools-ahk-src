@@ -10,8 +10,17 @@
 #Include ..\lib\UI.ahk
 
 SETTINGS_FILE := A_Temp "\ai-tools-prompt-menu-groups-check-" A_TickCount ".ini"
+DEBUG_LOG_FILE := A_Temp "\ai-tools-pmg-debug-" A_TickCount ".log"
 _debug := false
 dispatched := []
+interactiveMode := false
+settingsArg := ""
+for _, arg in A_Args {
+    if (arg == "--interactive")
+        interactiveMode := true
+    else if (settingsArg == "")
+        settingsArg := arg
+}
 
 try {
     ini := "[popup_menu]`n# keep this comment`nprompt_first`n-`ngroup_german`nprompt_last`n"
@@ -49,29 +58,147 @@ try {
     keyboardMenu := Menu()
     AddPromptMenuEntries(keyboardMenu, config["entries"], DispatchProbe.Bind(keyboardDispatch))
     sourceText := "source text remains unchanged"
-    RunNativeMenuWithKeys(keyboardMenu, "g1")
-    CheckEqual("native G then 1 opens the intended child", JoinArray(keyboardDispatch, ","), "prompt_child_one")
-    CheckEqual("child selection does not edit source text", sourceText, "source text remains unchanged")
-    keyboardDispatch := []
-    keyboardMenu := Menu()
-    AddPromptMenuEntries(keyboardMenu, config["entries"], DispatchProbe.Bind(keyboardDispatch))
-    RunNativeMenuWithKeys(keyboardMenu, "g{Esc}")
-    CheckEqual("Escape cancels submenu without dispatch", keyboardDispatch.Length, 0)
-    CheckEqual("Escape leaves source text unchanged", sourceText, "source text remains unchanged")
+    CheckEqual("native menu G accelerator on group", GetWin32MenuText(keyboardMenu.Handle, 2), "&G German")
+    hSubKeyboard := DllCall("GetSubMenu", "ptr", keyboardMenu.Handle, "int", 2, "ptr")
+    CheckEqual("native submenu child 1 accelerator", GetWin32MenuText(hSubKeyboard, 0), "&1 Natural")
+    CheckEqual("native submenu child 2 accelerator", GetWin32MenuText(hSubKeyboard, 1), "&2 B1")
+    if (interactiveMode) {
+        RunNativeMenuWithKeys(keyboardMenu, "g1")
+        CheckEqual("native G then 1 opens the intended child", JoinArray(keyboardDispatch, ","), "prompt_child_one")
+        CheckEqual("child selection does not edit source text", sourceText, "source text remains unchanged")
+        keyboardDispatch := []
+        keyboardMenu := Menu()
+        AddPromptMenuEntries(keyboardMenu, config["entries"], DispatchProbe.Bind(keyboardDispatch))
+        RunNativeMenuWithKeys(keyboardMenu, "g{Esc}")
+        CheckEqual("Escape cancels submenu without dispatch", keyboardDispatch.Length, 0)
+        CheckEqual("Escape leaves source text unchanged", sourceText, "source text remains unchanged")
+    }
 
     FileDelete(SETTINGS_FILE)
-    invalidIni := "[popup_menu]`nprompt_conflict_a`nprompt_conflict_b`nprompt_good`ngroup_missing`ngroup_bad`n"
+    invalidIni := "[popup_menu]`nprompt_conflict_a`nprompt_conflict_b`nprompt_malformed_amp`nprompt_good`ngroup_missing`ngroup_bad`ngroup_partial`n"
     invalidIni .= "[prompt_conflict_a]`nprompt=A`nmenu_text=&Q First`n"
     invalidIni .= "[prompt_conflict_b]`nprompt=B`nmenu_text=Second &q`n"
+    invalidIni .= "[prompt_malformed_amp]`nprompt=M`nmenu_text=Bad &`n"
     invalidIni .= "[prompt_good]`nprompt=Good`nmenu_text=Good`n"
+    invalidIni .= "[prompt_good_child]`nprompt=Good child`nmenu_text=&C Good Child`n"
     invalidIni .= "[group_bad]`nmenu_text=&B Bad group`nitems=prompt_not_found`n"
+    invalidIni .= "[group_partial]`nmenu_text=&P Partial group`nitems=prompt_good_child, prompt_not_found`n"
     FileAppend(invalidIni, SETTINGS_FILE, "UTF-8")
     invalidConfig := ReadPopupMenuConfiguration()
-    CheckEqual("both conflicting accelerators are omitted", invalidConfig["entries"].Length, 1)
-    CheckEqual("valid entry survives malformed references", invalidConfig["entries"][1]["name"], "prompt_good")
+    CheckEqual("conflicting, malformed, good, and partial group survive", invalidConfig["entries"].Length, 5)
+    CheckEqual("first colliding accelerator keeps ownership", invalidConfig["entries"][1]["name"], "prompt_conflict_a")
+    CheckEqual("first colliding accelerator keeps label", invalidConfig["entries"][1]["label"], "&Q First")
+    CheckEqual("second colliding entry stays mouse-selectable", invalidConfig["entries"][2]["name"], "prompt_conflict_b")
+    CheckEqual("second colliding entry strips conflicting accelerator", invalidConfig["entries"][2]["label"], "Second q")
+    CheckEqual("malformed accelerator entry stays mouse-selectable", invalidConfig["entries"][3]["name"], "prompt_malformed_amp")
+    CheckEqual("valid entry survives malformed references", invalidConfig["entries"][4]["name"], "prompt_good")
+    CheckEqual("partial group retains valid child", invalidConfig["entries"][5]["name"], "group_partial")
+    CheckEqual("partial group child count", invalidConfig["entries"][5]["items"].Length, 1)
+    CheckEqual("partial group child name", invalidConfig["entries"][5]["items"][1]["name"], "prompt_good_child")
     CheckEqual("accelerator conflict is diagnosed", HasDiagnostic(invalidConfig["diagnostics"], "Conflicting accelerator"), true)
+    CheckEqual("malformed accelerator is diagnosed", HasDiagnostic(invalidConfig["diagnostics"], "Malformed accelerator"), true)
     CheckEqual("missing group is diagnosed", HasDiagnostic(invalidConfig["diagnostics"], "Malformed prompt group group_missing"), true)
     CheckEqual("missing child reference is diagnosed", HasDiagnostic(invalidConfig["diagnostics"], "Missing or malformed prompt reference"), true)
+
+    collisionDispatch := []
+    collisionMenu := Menu()
+    AddPromptMenuEntries(collisionMenu, invalidConfig["entries"], DispatchProbe.Bind(collisionDispatch))
+    CheckEqual("native collision menu keeps first Q accelerator", GetWin32MenuText(collisionMenu.Handle, 0), "&Q First")
+    CheckEqual("native collision menu strips duplicate Q accelerator", GetWin32MenuText(collisionMenu.Handle, 1), "Second q")
+    CheckEqual("native collision menu neutralizes malformed &", GetWin32MenuText(collisionMenu.Handle, 2), "Bad ")
+    if (interactiveMode) {
+        RunNativeMenuWithKeys(collisionMenu, "q")
+        CheckEqual("colliding accelerator Q deterministically activates first owner", JoinArray(collisionDispatch, ","), "prompt_conflict_a")
+    }
+
+    ; Review prompt identity when invoked prompt is absent from popup_menu
+    IniWrite("Direct hotkey prompt", SETTINGS_FILE, "prompt_direct_only", "prompt")
+    IniWrite("&D Direct Only", SETTINGS_FILE, "prompt_direct_only", "menu_text")
+    ReloadSettingsCache()
+    reviewWithDirect := BuildReviewPromptList(invalidConfig["entries"], "prompt_direct_only")
+    directIdx := FindReviewPromptIndex(reviewWithDirect, "prompt_direct_only")
+    CheckEqual("review retains direct prompt absent from popup_menu", directIdx > 0, true)
+    CheckEqual("review retains exact direct prompt identity", reviewWithDirect[directIdx]["promptName"], "prompt_direct_only")
+    CheckEqual("review strips accelerator from direct prompt label", reviewWithDirect[directIdx]["label"], "D Direct Only")
+
+    ; Unified configuration generation, wait-cursor opt-in, and safe deferred/validated reload
+    reloadIni := "[settings]`ndefault_mode=mode_a`nreload_on_change=false`ndebug=false`n"
+    reloadIni .= "[mode_a]`nendpoint=http://127.0.0.1/v1`nmodel=m1`n"
+    reloadIni .= "[popup_menu]`nprompt_alpha`n"
+    reloadIni .= "[prompt_alpha]`nprompt=Alpha prompt`nmenu_text=Alpha`n"
+    reloadIni .= "[prompt_beta]`nprompt=Beta prompt`nmenu_text=Beta`n"
+    reloadPath := A_Temp "\ai-tools-config-reload-" A_TickCount ".ini"
+    if FileExist(reloadPath)
+        FileDelete(reloadPath)
+    FileAppend(reloadPath ? reloadIni : "", reloadPath, "UTF-8")
+    savedSettingsPath := SETTINGS_FILE
+    SETTINGS_FILE := reloadPath
+    _reloadHooks := Map("trayTip", (t, m) => "", "notify", (m, t := "", o := "", e := false) => "")
+    InitConfig()
+    InitPopupMenu()
+    gen1 := GetConfigGeneration()
+    CheckEqual("boolean reload_on_change=false normalized", _reload_on_change, false)
+    CheckEqual("boolean debug=false normalized", _debug, false)
+    CheckEqual("wait cursor disabled by default", IsWaitCursorEnabled(), false)
+    CheckEqual("caller-specific missing key default 1", GetSetting("settings", "missing_opt", "caller_one"), "caller_one")
+    CheckEqual("caller-specific missing key default 2", GetSetting("settings", "missing_opt", "caller_two"), "caller_two")
+    CheckEqual("initial generation prompt list", JoinArray(GetPopupMenuPromptNames(), ","), "prompt_alpha")
+
+    ; Defer reload while review/capture/request owns state
+    _displayResponse := true
+    InitPopupMenu()
+    _reviewActive := true
+    FileDelete(reloadPath)
+    reloadIni2 := "[settings]`ndefault_mode=mode_a`nreload_on_change=false`ndebug=true`nwait_cursor=true`n"
+    reloadIni2 .= "[mode_a]`nendpoint=http://127.0.0.1/v1`nmodel=m1`n"
+    reloadIni2 .= "[popup_menu]`nprompt_beta`n"
+    reloadIni2 .= "[prompt_beta]`nprompt=Beta prompt`nmenu_text=Beta`n"
+    FileAppend(reloadIni2, reloadPath, "UTF-8")
+    deferredResult := RequestSettingsReload("manual")
+    CheckEqual("reload deferred while review active", deferredResult, false)
+    CheckEqual("generation unchanged while deferred", GetConfigGeneration(), gen1)
+    CheckEqual("menu unchanged while deferred", JoinArray(GetPopupMenuPromptNames(), ","), "prompt_alpha")
+
+    _reviewActive := false
+    CheckPendingReload()
+    gen2 := GetConfigGeneration()
+    CheckEqual("deferred reload increments generation once idle", gen2 > gen1, true)
+    CheckEqual("reloaded menu updated", JoinArray(GetPopupMenuPromptNames(), ","), "prompt_beta")
+    CheckEqual("reloaded wait_cursor opt-in enabled", IsWaitCursorEnabled(), true)
+    CheckEqual("reloaded debug=true active", _debug, true)
+    menuStateFlags := DllCall("GetMenuState", "ptr", _iMenu.Handle, "uint", 0, "uint", 0x400, "uint")
+    CheckEqual("reloaded menu preserves displayResponse check mark", (menuStateFlags & 0x8) != 0, true)
+
+    ; Invalid candidate config must keep previous generation intact
+    FileDelete(reloadPath)
+    FileAppend("[settings`ndefault_mode=missing_mode`n", reloadPath, "UTF-8")
+    badReload := RequestSettingsReload("manual")
+    CheckEqual("invalid reload candidate rejected", badReload, false)
+    CheckEqual("generation preserved after invalid reload", GetConfigGeneration(), gen2)
+    CheckEqual("menu preserved after invalid reload", JoinArray(GetPopupMenuPromptNames(), ","), "prompt_beta")
+    CheckEqual("invalid reload records actionable error", _lastReloadErrors.Length > 0, true)
+
+    ; Duplicate hotkey candidate validation must reject cleanly
+    FileDelete(reloadPath)
+    dupHkIni := "[settings]`ndefault_mode=mode_a`nhotkey_1=^+a`nhotkey_1_prompt=prompt_alpha`nmenu_hotkey=^+a`n"
+    dupHkIni .= "[mode_a]`nendpoint=http://127.0.0.1/v1`nmodel=m1`n"
+    dupHkIni .= "[popup_menu]`nprompt_alpha`n"
+    dupHkIni .= "[prompt_alpha]`nprompt=Alpha prompt`nmenu_text=Alpha`n"
+    FileAppend(dupHkIni, reloadPath, "UTF-8")
+    dupReload := RequestSettingsReload("manual")
+    CheckEqual("duplicate hotkey candidate rejected", dupReload, false)
+    CheckEqual("generation preserved after duplicate hotkey reload", GetConfigGeneration(), gen2)
+    CheckEqual("duplicate hotkey produces actionable error", HasDiagnostic(_lastReloadErrors, "Duplicate hotkey"), true)
+
+    ; Restore unpinned state for remaining file checks
+    _configPinned := false
+    _displayResponse := false
+    _debug := false
+    _reloadHooks := ""
+    ReloadSettingsCache()
+    if FileExist(reloadPath)
+        FileDelete(reloadPath)
+    SETTINGS_FILE := savedSettingsPath
 
     defaultFile := A_ScriptDir "\..\settings.ini.default"
     defaultMenu := IniRead(defaultFile, "popup_menu")
@@ -92,32 +219,44 @@ try {
     nativeDefaultMenu := Menu()
     defaultDispatch := []
     AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
-    RunNativeMenuWithKeys(nativeDefaultMenu, "g1")
-    CheckEqual("default G then 1 selects natural German", JoinArray(defaultDispatch, ","), "prompt_german_natural")
-    defaultDispatch := []
-    nativeDefaultMenu := Menu()
-    AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
-    RunNativeMenuWithKeys(nativeDefaultMenu, "g2")
-    CheckEqual("default G then 2 selects B1-B2 German", JoinArray(defaultDispatch, ","), "prompt_german_b1_b2")
-    defaultDispatch := []
-    nativeDefaultMenu := Menu()
-    AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
-    RunNativeMenuWithKeys(nativeDefaultMenu, "g3")
-    CheckEqual("default G then 3 selects B2-C1 German", JoinArray(defaultDispatch, ","), "prompt_german_b2_c1")
-    defaultDispatch := []
-    nativeDefaultMenu := Menu()
-    AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
-    RunNativeMenuWithKeys(nativeDefaultMenu, "e")
-    CheckEqual("default E selects German Explanation", JoinArray(defaultDispatch, ","), "prompt_german_explanation")
-    defaultDispatch := []
-    nativeDefaultMenu := Menu()
-    AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
-    RunNativeMenuWithKeys(nativeDefaultMenu, "1")
-    CheckEqual("existing first flat shortcut remains available", defaultDispatch.Length, 1)
-    CheckEqual("existing first shortcut keeps its prompt identity", defaultDispatch[1], "prompt_prompt_rewrite")
+    CheckEqual("default menu first item keeps explicit accelerator", GetWin32MenuText(nativeDefaultMenu.Handle, 0), "Rewrite promp&t")
+    CheckEqual("default menu first auto-numbered item has &1", GetWin32MenuText(nativeDefaultMenu.Handle, 2), "&1 - Rewrite for clarity")
+    germanGroupIdx := FindMenuEntryIndex(defaultConfig["entries"], "group_german") - 1
+    CheckEqual("default menu German group label", GetWin32MenuText(nativeDefaultMenu.Handle, germanGroupIdx), "&G - German")
+    hDefaultGermanSub := DllCall("GetSubMenu", "ptr", nativeDefaultMenu.Handle, "int", germanGroupIdx, "ptr")
+    CheckEqual("default German submenu child 1", GetWin32MenuText(hDefaultGermanSub, 0), "&1 - Natural German")
+    CheckEqual("default German submenu child 2", InStr(GetWin32MenuText(hDefaultGermanSub, 1), "&2 - German") == 1, true)
+    CheckEqual("default German submenu child 3", InStr(GetWin32MenuText(hDefaultGermanSub, 2), "&3 - German") == 1, true)
+    germanExpIdx := FindMenuEntryIndex(defaultConfig["entries"], "prompt_german_explanation") - 1
+    CheckEqual("default menu German Explanation label", GetWin32MenuText(nativeDefaultMenu.Handle, germanExpIdx), "&E - German Explanation")
+    if (interactiveMode) {
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g1")
+        CheckEqual("default G then 1 selects natural German", JoinArray(defaultDispatch, ","), "prompt_german_natural")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g2")
+        CheckEqual("default G then 2 selects B1-B2 German", JoinArray(defaultDispatch, ","), "prompt_german_b1_b2")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g3")
+        CheckEqual("default G then 3 selects B2-C1 German", JoinArray(defaultDispatch, ","), "prompt_german_b2_c1")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "e")
+        CheckEqual("default E selects German Explanation", JoinArray(defaultDispatch, ","), "prompt_german_explanation")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "1")
+        CheckEqual("existing first flat shortcut remains available", defaultDispatch.Length, 1)
+        CheckEqual("existing first shortcut keeps its prompt identity", defaultDispatch[1], "prompt_prompt_rewrite")
+    }
 
-    if (A_Args.Length >= 1) {
-        SETTINGS_FILE := A_Args[1]
+    if (settingsArg != "") {
+        SETTINGS_FILE := settingsArg
         existingConfig := ReadPopupMenuConfiguration()
         CheckEqual("existing settings have no ambiguous menu accelerators", HasDiagnostic(existingConfig["diagnostics"], "Conflicting accelerator"), false)
         personalGermanGroup := FindMenuEntry(existingConfig["entries"], "group_german")
@@ -135,12 +274,20 @@ try {
 } catch as e {
     if FileExist(SETTINGS_FILE) && InStr(SETTINGS_FILE, A_Temp)
         FileDelete(SETTINGS_FILE)
-    MsgBox("FAIL: " e.Message, "Prompt menu group checks", "Iconx")
+    if FileExist(DEBUG_LOG_FILE)
+        FileDelete(DEBUG_LOG_FILE)
+    if FileExist(A_ScriptDir "\prompt-menu-groups-check.result")
+        FileDelete(A_ScriptDir "\prompt-menu-groups-check.result")
+    FileAppend("FAIL: " e.Message "`n", A_ScriptDir "\prompt-menu-groups-check.result")
     ExitApp(1)
 }
 
 if FileExist(SETTINGS_FILE) && InStr(SETTINGS_FILE, A_Temp)
     FileDelete(SETTINGS_FILE)
+if FileExist(DEBUG_LOG_FILE)
+    FileDelete(DEBUG_LOG_FILE)
+if FileExist(A_ScriptDir "\prompt-menu-groups-check.result")
+    FileDelete(A_ScriptDir "\prompt-menu-groups-check.result")
 ExitApp(0)
 
 CheckEqual(name, actual, expected) {
@@ -208,4 +355,10 @@ DispatchProbe(dispatched, promptName) {
 RunNativeMenuWithKeys(menu, keys) {
     SetTimer(() => Send(keys), -400)
     menu.Show(20, 20)
+}
+
+GetWin32MenuText(hMenu, pos) {
+    buf := Buffer(512, 0)
+    DllCall("GetMenuStringW", "ptr", hMenu, "uint", pos, "ptr", buf.Ptr, "int", 256, "uint", 0x0400)
+    return StrGet(buf.Ptr, "UTF-16")
 }

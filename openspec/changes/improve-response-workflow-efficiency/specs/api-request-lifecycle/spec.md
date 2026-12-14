@@ -62,3 +62,26 @@ When a provider indicates that generated output was truncated, the application M
 
 - **WHEN** provider metadata indicates output truncation
 - **THEN** the user is informed before incomplete content is pasted or replaces selected text
+
+### Requirement: Freeze request settings
+
+Each request MUST capture settings that affect its prompt, formatting, provider request, and output route. A settings reload MUST affect subsequent requests only.
+
+#### Scenario: Settings reload during a request
+
+- **WHEN** settings are reloaded after a request has started
+- **THEN** that request completes using its captured settings and later requests use the reloaded settings
+
+#### Scenario: Invoked prompt is absent from popup configuration
+
+- **WHEN** a valid direct-hotkey prompt opens Review Before Send but is not present in the popup menu
+- **THEN** the review flow retains that prompt and does not fall back to the first menu item
+
+### Requirement: Separate source text from API context
+
+The request MUST distinguish original source text, edited review input, and API-only extra context. API-only context MUST NOT enter document output incidentally through append-style formatting.
+
+#### Scenario: Review changes the submitted input
+
+- **WHEN** the user edits review text or adds context before sending
+- **THEN** output formatting uses the explicitly defined source-text value and excludes API-only context

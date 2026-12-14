@@ -23,6 +23,36 @@
 - [ ] 3.2 If justified, add optional popup streaming with cancellation, bounded/batched UI updates, and preserved selection; keep paste/replace complete-response behavior.
 - [ ] 3.3 Reconsider alternative rendering engines only if measured compatibility or performance requirements remain unmet.
 
+## Refactoring review follow-up
+
+These requirements come from the static review of `e7e8a3292f7bee0394ffcc40efea04b41c617e74`. They are not implementation-complete claims. Resolve the open output-target and reload-policy decisions in `design.md` before implementing dependent behavior.
+
+### Phase 1 — Safety and consistency
+
+- [x] 4.1 Define configurable behavior for demonstrably changed and unverifiable output targets; validate target context immediately before paste and preserve a recovery route.
+- [x] 4.2 Keep original source, edited review input, and API-only context separate; preserve the invoked prompt through review and define append-mode source semantics.
+- [x] 4.3 Capture all behavior-affecting settings in the request context, including response prefix/suffix, so reloads affect subsequent requests only.
+- [x] 4.4 Consolidate configuration loading/normalization and make manual and automatic reload consistent, validated, and safe around active capture, review, requests, and open response windows.
+- [x] 4.5 Make wait-cursor replacement opt-in, preserve explicit user preferences, and clean up only acquired cursor resources on orderly shutdown.
+- [x] 4.6 Correct menu validation so malformed entries do not hide unrelated valid entries, accelerator collisions resolve deterministically or remain mouse-selectable, diagnostics are actionable, and review never silently changes prompt identity.
+- [x] 4.7 Make clipboard ownership detection conservative; treat sequence-number changes as interference evidence, not proof of ownership.
+
+### Phase 2 — Provider, viewer, and automation
+
+- [x] 5.1 Validate provider request/response contracts: supported parameter serialization, consistent Gemini model resolution, final-answer part extraction, provider/proxy authentication, and consistent numeric validation; preserve configured models and inference values.
+- [x] 5.2 Track response-viewer resources individually and verify cleanup after partial initialization and repeated open/close operations.
+- [ ] 5.3 Audit generated Markdown/HTML handling and external resource loading; record evidence without presuming an existing vulnerability.
+- [x] 5.4 Add deterministic Windows CI syntax and regression checks using fixtures/local mock transport; keep desktop-dependent GUI checks outside flaky hosted gates.
+- [x] 5.5 Replace broad release archive globs with an explicit allowlist and verify package contents exclude private settings, credentials, tests, and development metadata.
+
+### Phase 3 — Measured optimization
+
+- [ ] 6.1 Establish action-boundary baseline measurements for selection/capture, request stages, outcomes, local latency, idle CPU, and repeated viewer memory/handle counts; report sample counts, median, and P95.
+- [ ] 6.2 Cache normalized selection mappings and avoid unnecessary window metadata queries only where compatibility tests confirm behavior.
+- [ ] 6.3 Change fixed waits, clipboard timeout/consumption windows, or polling intervals only after representative editor/provider measurements show a safe improvement.
+- [ ] 6.4 Optimize serialization, headers, configuration parsing, or viewer reuse only after compatibility/performance evidence; preserve independent response windows by default.
+- [ ] 6.5 Reassess streaming or renderer replacement only if measured user needs and compatibility evidence justify the added complexity.
+
 ## Acceptance
 
 - [ ] A response remains read-only and supports mouse selection, selected-text copy, select-all, Unicode, Markdown, scrolling, resizing, links, and Close; shortcuts do not affect unrelated windows.
@@ -31,10 +61,20 @@
 - [ ] Busy state, cursor, tooltip, timers, GUI-scoped bindings, and COM resources are released on every terminal path exactly once.
 - [ ] OpenAI-compatible, Azure, Gemini, and configured 9Router behavior is checked where applicable; long input/output is not silently truncated.
 - [ ] Telemetry contains no sensitive text or credentials; any performance claim is supported by equivalent baseline and changed measurements.
+- [x] Automatic paste never targets a demonstrably changed document/selection; unverifiable targets follow a documented user-configurable policy and retain response recovery.
+- [x] Request output uses captured settings; review-only context is not inserted into source text, and review retains the invoked prompt identity.
+- [x] Reload uses validated, consistent configuration and does not interrupt or discard active capture, review, requests, or open response content.
+- [x] Default wait indication does not replace system cursors, and acquired viewer/cursor resources are released on all ordinary terminal paths.
+- [x] Provider correctness checks preserve configured models and inference settings and cover supported endpoint/proxy contracts.
+- [x] Windows CI is deterministic and credential-free; release archives match the explicit distribution manifest.
 
 ## Verification record
 
 - AutoHotkey v2 `tests/runtime-checks.ahk`: passed missing-setting fallback, JSON parsing, retry classification and `Retry-After`, numeric bounds, compact serialization, clipboard ownership, and busy-state checks.
 - `tests/request-lifecycle-check.ahk` against a loopback HTTP responder: passed 429 then 200 with one retry and two requests; passed cancellation with an aborted connection and one terminal cancellation record. The retry scenario also changed global target/output settings while pending and confirmed the request retained its captured values.
 - `openspec validate improve-response-workflow-efficiency --strict`: passed.
-- Native response mouse selection, double-click, Ctrl+C/Ctrl+A, no-selection clipboard behavior, resize/links/Unicode, configured-provider compatibility, and equivalent baseline/P50/P95 measurements remain unverified. Keep the corresponding acceptance items open and make no measured performance claim.
+- .github/scripts/Invoke-CiChecks.ps1 under PowerShell 7: 16 checks passed (10 AHK syntax validations and 6 deterministic regression scenarios, including local mock HTTP retry/cancellation).
+- .github/scripts/New-ReleaseArchive.ps1 with private-file exclusion under PowerShell 7: the script distribution compiled and validated; the archive matched its 18-file allowlist and excluded private/test/development files.
+- The prompt-output-routing fixture now enables debug=true for assertions that require the diagnostic log; the integrated CI run passed the check.
+- GitHub-hosted workflow execution remains pending. Interactive response viewer and native-menu dispatch, real editor clipboard/focus behavior, live provider compatibility, and equivalent baseline/P50 measurements remain unverified.
+- ChatGPT Web review was unavailable: the review workflow requires a revision published on GitHub, no commit/push was authorized, and no ChatGPT Web reviewer is installed in this Orca host.

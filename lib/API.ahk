@@ -20,6 +20,26 @@ DetectProvider(endpoint) {
     }
 }
 
+GetProviderAuthHeaders(provider, apiKey) {
+    headers := Map()
+    if (provider == "gemini") {
+        headers["x-goog-api-key"] := apiKey
+    } else {
+        headers["Authorization"] := "Bearer " apiKey
+        if (provider == "azure")
+            headers["api-key"] := apiKey
+    }
+    return headers
+}
+
+ResolveProviderEndpoint(endpoint, provider, model := "") {
+    if (provider != "gemini")
+        return endpoint
+    if !InStr(endpoint, "{model}")
+        throw Error("Gemini endpoint must contain the {model} placeholder")
+    return StrReplace(endpoint, "{model}", Trim(String(model), '"'))
+}
+
 ;# Get model parameters with mode defaults and prompt overrides
 GetBodyParams(mode, promptName) {
     ; Efficiently load all parameters with mode defaults and prompt overrides
@@ -48,10 +68,11 @@ GetBody(mode, promptName, prompt, input, promptEnd) {
     model := params["model"]
     max_tokens := params["max_tokens"]
     temperature := params["temperature"]
-    frequency_penalty := params["frequency_penalty"]
-    presence_penalty := params["presence_penalty"]
+    frequency_penalty := ValidateProviderNumber(params["frequency_penalty"], "frequency_penalty", -2, 2, "")
+    presence_penalty := ValidateProviderNumber(params["presence_penalty"], "presence_penalty", -2, 2, "")
     top_p := params["top_p"]
     stop := params["stop"]
+    bestOf := params["best_of"]
 
     ;; validate model is set and not a placeholder
     if (!IsValidSetting(model, "model")) {
@@ -59,15 +80,11 @@ GetBody(mode, promptName, prompt, input, promptEnd) {
     }
 
     ;; validate numeric settings
-    if (!IsNumber(max_tokens) or max_tokens <= 0) {
-        max_tokens := DEFAULT_MAX_TOKENS
-    }
-    if (!IsNumber(temperature) or temperature < 0 or temperature > 2) {
-        temperature := DEFAULT_TEMPERATURE
-    }
-    if (!IsNumber(top_p) or top_p < 0 or top_p > 1) {
-        top_p := DEFAULT_TOP_P
-    }
+    max_tokens := ValidateProviderInteger(max_tokens, "max_tokens", 1, DEFAULT_MAX_TOKENS)
+    temperature := ValidateProviderNumber(temperature, "temperature", 0, 2, DEFAULT_TEMPERATURE)
+    top_p := ValidateProviderNumber(top_p, "top_p", 0, 1, DEFAULT_TOP_P)
+    if (bestOf != "")
+        throw Error("The configured best_of parameter is not supported by chat completion endpoints")
 
     content := prompt . input . promptEnd
     messages := []
@@ -79,10 +96,14 @@ GetBody(mode, promptName, prompt, input, promptEnd) {
     body["messages"] := messages
     body["max_tokens"] := max_tokens
     body["temperature"] := temperature
-    body["frequency_penalty"] := frequency_penalty
-    body["presence_penalty"] := presence_penalty
+    if (frequency_penalty != "")
+        body["frequency_penalty"] := frequency_penalty
+    if (presence_penalty != "")
+        body["presence_penalty"] := presence_penalty
     body["top_p"] := top_p
     body["model"] := model
+    if (stop != "")
+        body["stop"] := stop
 
     return body
 }
@@ -104,15 +125,11 @@ GetBodyGemini(mode, promptName, prompt, input, promptEnd) {
     }
 
     ;; validate numeric settings with defaults
-    if (!IsNumber(max_tokens) or max_tokens <= 0) {
-        max_tokens := DEFAULT_MAX_TOKENS
-    }
-    if (!IsNumber(temperature) or temperature < 0 or temperature > 2) {
-        temperature := DEFAULT_TEMPERATURE
-    }
-    if (!IsNumber(top_p) or top_p < 0 or top_p > 1) {
-        top_p := DEFAULT_TOP_P
-    }
+    if (params["frequency_penalty"] != "" || params["presence_penalty"] != "" || params["best_of"] != "")
+        throw Error("frequency_penalty, presence_penalty, and best_of are not supported by Gemini")
+    max_tokens := ValidateProviderInteger(max_tokens, "max_tokens", 1, DEFAULT_MAX_TOKENS)
+    temperature := ValidateProviderNumber(temperature, "temperature", 0, 2, DEFAULT_TEMPERATURE)
+    top_p := ValidateProviderNumber(top_p, "top_p", 0, 1, DEFAULT_TOP_P)
 
     ; Build content (merge system prompt into user content for Gemini)
     content := ""
@@ -151,7 +168,8 @@ GetBodyGemini(mode, promptName, prompt, input, promptEnd) {
 
     ; Add thinking mode support if configured
     thinkingBudget := GetSetting(promptName, "thinking_budget", GetSetting(mode, "thinking_budget", ""))
-    if (thinkingBudget != "" && IsNumber(thinkingBudget)) {
+    if (thinkingBudget != "") {
+        thinkingBudget := ValidateProviderInteger(thinkingBudget, "thinking_budget", -1, 0)
         thinkingConfig := Map()
         thinkingConfig["thinkingBudget"] := thinkingBudget
         body["thinkingConfig"] := thinkingConfig
@@ -160,15 +178,35 @@ GetBodyGemini(mode, promptName, prompt, input, promptEnd) {
     return body
 }
 
+ValidateProviderNumber(value, name, minimum, maximum, fallback) {
+    if (value == "")
+        return fallback
+    if (!IsNumber(value) || Number(value) < minimum || Number(value) > maximum)
+        throw Error("Invalid " name " value: expected a number from " minimum " to " maximum)
+    return Number(value)
+}
+
+ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
+    if (value == "")
+        return fallback
+    if (!IsNumber(value) || Number(value) < minimum || (maximum != "" && Number(value) > maximum) || Mod(Number(value), 1) != 0)
+        throw Error("Invalid " name " value: expected an integer of at least " minimum (maximum != "" ? " and at most " maximum : ""))
+    return Integer(value)
+}
+
 ;# Prepare and dispatch one asynchronous API request
-CallAPI(mode, promptName, prompt, input, promptEnd) {
-    global _activeRequestContext, _requestMetrics, _activeWin, _displayResponse
+CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset) {
+    global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse
     prepareStart := A_TickCount
     try {
         endpoint := GetSetting(mode, "endpoint")
         provider := DetectProvider(endpoint)
         body := provider == "gemini" ? GetBodyGemini(mode, promptName, prompt, input, promptEnd) : GetBody(mode, promptName, prompt, input, promptEnd)
     } catch as e {
+        if IsObject(_requestMetrics) {
+            _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
+            _requestMetrics["outcome"] := "configuration_error"
+        }
         MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
@@ -184,34 +222,62 @@ CallAPI(mode, promptName, prompt, input, promptEnd) {
     requestDeadline := ClampNumber(GetSetting("settings", "request_deadline", 300000), 1000, 1800000, 300000)
 
     if !IsValidSetting(endpoint, "endpoint") {
+        if IsObject(_requestMetrics) {
+            _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
+            _requestMetrics["outcome"] := "configuration_error"
+        }
         MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
     apiKeyFieldName := provider == "gemini" ? "default_api_key_gemini" : "default_api_key"
     if !IsValidSetting(apiKey, apiKeyFieldName) {
+        if IsObject(_requestMetrics) {
+            _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
+            _requestMetrics["outcome"] := "configuration_error"
+        }
         MsgBox("Error: API key not configured.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
         return
     }
 
     apiEndpoint := endpoint
     if (provider == "gemini") {
-        modelName := StrReplace(GetSetting(mode, "model"), '"', '')
-        apiEndpoint := StrReplace(endpoint, "{model}", modelName)
+        resolvedParams := GetBodyParams(mode, promptName)
+        try apiEndpoint := ResolveProviderEndpoint(endpoint, provider, resolvedParams["model"])
+        catch as e {
+            if IsObject(_requestMetrics) {
+                _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
+                _requestMetrics["outcome"] := "configuration_error"
+            }
+            MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+            return
+        }
     }
     bodyJson := Jxon_dump(body)
     if IsObject(_requestMetrics)
         _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
     responseType := GetSetting(promptName, "response_type", "")
     explicitPopup := IsExplicitPopupResponseType(responseType)
+    sourceText := IsSet(originalSource) ? originalSource : input
+    outputText := IsSet(outputSource) ? outputSource : sourceText
+    capturedTarget := IsSet(targetContext) ? targetContext : _activeTargetContext
+    if !IsObject(capturedTarget)
+        capturedTarget := CaptureTargetContext(_activeWin)
 
     context := Map(
         "mode", mode,
         "promptName", promptName,
         "input", input,
+        "apiInput", input,
+        "originalSource", sourceText,
+        "outputSource", outputText,
         "targetHwnd", _activeWin,
+        "targetContext", capturedTarget,
         "replaceSelected", GetSetting(promptName, "replace_selected"),
+        "responseStart", GetSetting(promptName, "response_start", ""),
+        "responseEnd", GetSetting(promptName, "response_end", ""),
         "explicitPopup", explicitPopup,
         "showPopup", _displayResponse || explicitPopup,
+        "unverifiedTargetPolicy", StrLower(Trim(String(GetSetting("settings", "unverified_target_policy", "popup")))),
         "provider", provider,
         "endpoint", apiEndpoint,
         "apiKey", apiKey,
@@ -251,12 +317,9 @@ BeginRequestAttempt(context) {
         req := ComObject("Msxml2.ServerXMLHTTP")
         req.open("POST", context["endpoint"], true)
         req.SetRequestHeader("Content-Type", "application/json")
-        if (context["provider"] == "gemini") {
-            req.SetRequestHeader("x-goog-api-key", context["apiKey"])
-        } else {
-            req.SetRequestHeader("Authorization", "Bearer " context["apiKey"])
-            req.SetRequestHeader("api-key", context["apiKey"])
-        }
+        authHeaders := GetProviderAuthHeaders(context["provider"], context["apiKey"])
+        for headerName, headerValue in authHeaders
+            req.SetRequestHeader(headerName, headerValue)
         remaining := context["deadlineTick"] - A_TickCount
         req.SetTimeouts(Min(HTTP_RESOLVE_TIMEOUT, remaining), Min(context["connectTimeout"] * 1000, remaining), Min(context["sendTimeout"] * 1000, remaining), Min(context["timeout"] * 1000, remaining))
         context["request"] := req
@@ -402,7 +465,7 @@ ClampNumber(value, minimum, maximum, fallback) {
 ;# Handle API response and display result
 HandleResponse(data, mode, promptName, input, provider := "openai", requestContext := "") {
     global _running, _activeWin, _displayResponse
-    global _requestMetrics
+    global _requestMetrics, _outputRoutingHooks
     parseStart := A_TickCount
 
     try {
@@ -410,8 +473,10 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
         try {
             var := LoadJsonResponse(data)
         } catch as e {
-            if IsObject(_requestMetrics)
+            if IsObject(_requestMetrics) {
                 _requestMetrics["outcome"] := "parse_error"
+                _requestMetrics["parse_ms"] := A_TickCount - parseStart
+            }
             LogDebug "Error: Failed to parse API response JSON: " e.Message
             MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message, , 16
             return
@@ -444,11 +509,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                     throw Error("No parts in Gemini response")
                 }
 
-                if (!parts[1].Has("text")) {
-                    throw Error("Missing 'text' field in Gemini response")
-                }
-
-                text := parts[1]["text"]
+                text := ExtractGeminiFinalText(candidates[1])
                 responseTruncated := candidates[1].Has("finishReason") && candidates[1]["finishReason"] = "MAX_TOKENS"
 
                 if (text = "") {
@@ -481,16 +542,20 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 }
             }
         } catch as e {
-            if IsObject(_requestMetrics)
+            if IsObject(_requestMetrics) {
                 _requestMetrics["outcome"] := "content_error"
+                _requestMetrics["parse_ms"] := A_TickCount - parseStart
+            }
             LogDebug "Error: Failed to extract content from API response: " e.Message
             MsgBox "Error: Invalid API response structure.`n`nDetails: " e.Message, , 16
             return
         }
 
         if text == "" {
-            if IsObject(_requestMetrics)
+            if IsObject(_requestMetrics) {
                 _requestMetrics["outcome"] := "empty_response"
+                _requestMetrics["parse_ms"] := A_TickCount - parseStart
+            }
             MsgBox "No text was generated. Consider modifying your input."
             return
         }
@@ -506,22 +571,10 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
         ;; Clean up response text
         text := StrReplace(text, '`r', "") ; remove carriage returns
         replaceSelected := IsObject(requestContext) ? requestContext["replaceSelected"] : GetSetting(promptName, "replace_selected")
-
-        if StrLower(replaceSelected) == "false" {
-            responseStart := GetSetting(promptName, "response_start", "")
-            responseEnd := GetSetting(promptName, "response_end", "")
-            text := input . responseStart . text . responseEnd
-        } else {
-            ;# Remove leading newlines
-            while SubStr(text, 1, 1) == '`n' {
-                text := SubStr(text, 2)
-            }
-            text := Trim(text)
-            ;# Remove enclosing quotes
-            if StrLen(text) > 1 and SubStr(text, 1, 1) == '"' and SubStr(text, 0) == '"' {
-                text := SubStr(text, 2, -1)
-            }
-        }
+        sourceText := IsObject(requestContext) ? requestContext.Get("outputSource", input) : input
+        responseStart := IsObject(requestContext) && requestContext.Has("responseStart") ? requestContext["responseStart"] : GetSetting(promptName, "response_start", "")
+        responseEnd := IsObject(requestContext) && requestContext.Has("responseEnd") ? requestContext["responseEnd"] : GetSetting(promptName, "response_end", "")
+        text := FormatResponseOutput(text, replaceSelected, sourceText, responseStart, responseEnd)
 
         explicitPopup := IsObject(requestContext)
             ? requestContext.Get("explicitPopup", false)
@@ -538,8 +591,29 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 _requestMetrics["render_ms"] := A_TickCount - renderStart
         } else {
             targetHwnd := IsObject(requestContext) ? requestContext["targetHwnd"] : _activeWin
-            if !PasteResponseToTarget(text, targetHwnd) && IsObject(_requestMetrics)
+            targetContext := IsObject(requestContext) ? requestContext.Get("targetContext", "") : ""
+            policy := IsObject(requestContext) ? requestContext.Get("unverifiedTargetPolicy", "popup") : "popup"
+            delivery := IsObject(_outputRoutingHooks) && _outputRoutingHooks.Has("paste")
+                ? "paste"
+                : GetTargetDeliveryDecision(targetContext, policy, "", targetHwnd)
+            if (delivery == "popup") {
+                if !ShowResponseWindow(text, targetHwnd, true) {
+                    if IsObject(_requestMetrics)
+                        _requestMetrics["outcome"] := "target_recovery_error"
+                } else if IsObject(_requestMetrics) {
+                    _requestMetrics["outcome"] := "target_recovered_popup"
+                }
+            } else if (delivery == "clipboard") {
+                if CopyResponseToClipboard(text)
+                    NotifyOutputRouting("The original selection could not be verified. The response is on the clipboard for recovery.")
+                else {
+                    NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , MSGBOX_ERROR)
+                    if IsObject(_requestMetrics)
+                        _requestMetrics["outcome"] := "target_recovery_error"
+                }
+            } else if !PasteResponseToTarget(text, targetHwnd, "", targetContext, policy) && IsObject(_requestMetrics) {
                 _requestMetrics["outcome"] := "paste_target_error"
+            }
             if IsObject(_requestMetrics)
                 _requestMetrics["render_ms"] := A_TickCount - renderStart
         }
@@ -553,11 +627,81 @@ IsExplicitPopupResponseType(responseType) {
     return StrLower(Trim(String(responseType))) == "popup"
 }
 
-PasteResponseToTarget(text, targetHwnd, hooks := "") {
+ExtractGeminiFinalText(candidate) {
+    if !candidate.Has("content") || !candidate["content"].Has("parts")
+        throw Error("Missing content parts in Gemini response")
+    text := ""
+    for _, part in candidate["content"]["parts"] {
+        ; Gemini marks internal reasoning with thought=true. Preserve only
+        ; user-facing text parts, in provider-defined order.
+        if (part.Has("thought") && part["thought"])
+            continue
+        if (part.Has("text"))
+            text .= part["text"]
+    }
+    return text
+}
+
+FormatResponseOutput(text, replaceSelected, sourceText, responseStart := "", responseEnd := "") {
+    if (StrLower(String(replaceSelected)) == "false")
+        return sourceText . responseStart . text . responseEnd
+    while SubStr(text, 1, 1) == '`n'
+        text := SubStr(text, 2)
+    text := Trim(text, " `t`r`n")
+    if (StrLen(text) > 1 && SubStr(text, 1, 1) == '"' && SubStr(text, StrLen(text), 1) == '"')
+        text := SubStr(text, 2, StrLen(text) - 2)
+    return text
+}
+
+; Return paste only when the user explicitly permits an unverifiable selection.
+; Window/process/control checks can detect a changed target, but cannot prove
+; that the exact original selection is still present.
+GetTargetDeliveryDecision(targetContext, policy := "popup", hooks := "", targetHwnd := 0) {
+    state := "unverified"
+    if (IsObject(hooks) && hooks.Has("targetState")) {
+        try state := hooks["targetState"].Call(targetContext)
+        catch
+            state := "unverified"
+    } else {
+        hwnd := IsObject(targetContext) ? targetContext.Get("hwnd", targetHwnd) : targetHwnd
+        if hwnd {
+            target := "ahk_id " hwnd
+            try {
+                if !WinExist(target)
+                    state := "changed"
+                else if (IsObject(targetContext) && targetContext.Get("pid", 0) && WinGetPID(target) != targetContext["pid"])
+                    state := "changed"
+                else if (IsObject(targetContext) && targetContext.Get("class", "") != "" && WinGetClass(target) != targetContext["class"])
+                    state := "changed"
+                else if (IsObject(targetContext) && targetContext.Get("controlHwnd", 0)) {
+                    controlName := ControlGetFocus(target)
+                    focusedHwnd := controlName != "" ? ControlGetHwnd(controlName, target) : 0
+                    state := focusedHwnd && focusedHwnd != targetContext["controlHwnd"] ? "changed" : "unverified"
+                }
+            } catch {
+                state := "unverified"
+            }
+        }
+    }
+
+    if (state == "changed")
+        return "popup"
+    policy := StrLower(Trim(String(policy)))
+    return policy == "paste" ? "paste" : (policy == "clipboard" ? "clipboard" : "popup")
+}
+
+PasteResponseToTarget(text, targetHwnd, hooks := "", targetContext := "", policy := "popup") {
     global WINDOW_ACTIVATION_TIMEOUT, SLEEP_BEFORE_RESTORE, _outputRoutingHooks
     activeHooks := IsObject(hooks) ? hooks : _outputRoutingHooks
     if (IsObject(activeHooks) && activeHooks.Has("paste"))
         return !!activeHooks["paste"].Call(text, targetHwnd)
+    if (targetHwnd && GetTargetDeliveryDecision(targetContext, policy, "", targetHwnd) != "paste") {
+        if CopyResponseToClipboard(text, activeHooks)
+            NotifyOutputRouting("The original selection could not be verified. The response is on the clipboard for recovery.", , "", activeHooks)
+        else
+            NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , MSGBOX_ERROR, activeHooks)
+        return false
+    }
     target := "ahk_id " targetHwnd
     activated := false
     if (targetHwnd && WinExist(target)) {
@@ -577,6 +721,15 @@ PasteResponseToTarget(text, targetHwnd, hooks := "") {
         return false
     }
 
+    ; Recheck after activation and immediately before taking clipboard ownership.
+    if (GetTargetDeliveryDecision(targetContext, policy, "", targetHwnd) != "paste") {
+        if CopyResponseToClipboard(text, activeHooks)
+            NotifyOutputRouting("The original selection changed or could not be verified. The response is on the clipboard for recovery.", , "", activeHooks)
+        else
+            NotifyOutputRouting("The original selection changed or could not be verified, and copying the response failed.", , MSGBOX_ERROR, activeHooks)
+        return false
+    }
+
     clipboardSnapshot := ClipboardAll()
     A_Clipboard := text
     ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
@@ -584,9 +737,7 @@ PasteResponseToTarget(text, targetHwnd, hooks := "") {
         Send "^v"
         Sleep SLEEP_BEFORE_RESTORE
     } finally {
-        if (DllCall("GetClipboardSequenceNumber", "UInt") = ownedSequence) {
-            try A_Clipboard := clipboardSnapshot
-        }
+        RestoreClipboardIfOwned(clipboardSnapshot, ownedSequence)
     }
     return true
 }
@@ -698,12 +849,13 @@ EscapeJsonControlChars(text) {
 ;# Main prompt handler - orchestrates the entire flow
 PromptHandler(promptName, append := false, capturedInput := unset) {
     global _running, _startTime, _activeWin, _activeRequestContext
-    global _requestMetrics, _lastInputAcquisitionMs, _waitCursorChanged
+    global _requestMetrics, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext, _waitCursorChanged
     ownsRequest := false
 
     try {
 
         if (_running) {
+            LogDebug("request_metrics outcome=overlap total_ms=0")
             ToolTip("Request already in progress. Please wait for it to complete.")
             SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
             return
@@ -711,9 +863,11 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
 
         _running := true
         ownsRequest := true
-        _startTime := A_TickCount
-        _requestMetrics := Map("totalStart", A_TickCount, "input_ms", _lastInputAcquisitionMs, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
+        actionStart := _lastInputAcquisitionStart ? _lastInputAcquisitionStart : A_TickCount
+        _startTime := actionStart
+        _requestMetrics := Map("totalStart", actionStart, "input_ms", _lastInputAcquisitionMs, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
         _lastInputAcquisitionMs := 0
+        _lastInputAcquisitionStart := 0
 
         prompt := GetSetting(promptName, "prompt")
         promptEnd := GetSetting(promptName, "prompt_end")
@@ -721,19 +875,28 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
 
         ; Validate required settings
         if (mode == "" or mode == "default_mode") {
+            _requestMetrics["outcome"] := "validation_error"
             MsgBox("Error: Mode not configured for prompt '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
             return
         }
         if (prompt == "" or prompt == "prompt") {
+            _requestMetrics["outcome"] := "validation_error"
             MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
             return
         }
 
         try {
             input := IsSet(capturedInput) ? ValidateSelectedText(capturedInput) : GetTextFromClip()
+            _requestMetrics["input_ms"] := _lastInputAcquisitionMs
+            if (_lastInputAcquisitionStart)
+                _requestMetrics["totalStart"] := _lastInputAcquisitionStart
         } catch {
+            _requestMetrics["outcome"] := "input_error"
             return
         }
+        originalSource := input
+        outputSource := input
+        apiInput := input
 
         ; Optional: confirm/review before send (global or per-prompt override)
         confirmSetting := GetSetting(promptName, "confirm_before_send", GetSetting("settings", "confirm_before_send", "false"))
@@ -743,6 +906,7 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
             draft := ShowReviewBeforeSend(promptName, input)
             _requestMetrics["review_ms"] := A_TickCount - reviewStart
             if (draft.Has("cancelled") && draft["cancelled"]) {
+                _requestMetrics["outcome"] := "cancelled"
                 ; Restore focus to prior window
                 if (_activeWin != "")
                     WinActivate "ahk_id " _activeWin
@@ -752,6 +916,8 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
             promptName := draft["promptName"]
             prompt := draft["templateText"]
             input := draft["selectedText"]
+            outputSource := input
+            apiInput := input
             extraContext := draft["extraContext"]
 
             ; Re-resolve prompt-scoped settings based on selected template
@@ -759,22 +925,24 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
             mode := GetSetting(promptName, "mode", GetSetting("settings", "default_mode"))
 
             if (prompt == "" or prompt == "prompt") {
+                _requestMetrics["outcome"] := "validation_error"
                 MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
                 return
             }
 
-            if (extraContext != "") {
-                input .= "`n`nExtra context:`n" extraContext
-            }
+            if (extraContext != "")
+                apiInput .= "`n`nExtra context:`n" extraContext
         }
 
         ShowWaitTooltip()
         _waitCursorChanged := true
         SetSystemCursor(GetSetting("settings", "cursor_wait_file", "wait"))
 
-        CallAPI(mode, promptName, prompt, input, promptEnd)
+        CallAPI(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, _activeTargetContext)
 
     } catch as err {
+        if IsObject(_requestMetrics)
+            _requestMetrics["outcome"] := "processing_error"
         MsgBox Format("{1}: {2}.`n`nFile:`t{3}`nLine:`t{4}`nWhat:`t{5}", type(err), err.Message, err.File, err.Line, err.What), , 16
     } finally {
         if (ownsRequest && !IsObject(_activeRequestContext))

@@ -13,9 +13,10 @@ if (A_Args.Length < 2)
     ExitApp(2)
 port := Integer(A_Args[1])
 scenario := A_Args[2]
-SETTINGS_FILE := A_ScriptDir "\request-lifecycle-check.ini"
-DEBUG_LOG_FILE := A_ScriptDir "\request-lifecycle-check.log"
-RESULT_FILE := A_ScriptDir "\request-lifecycle-check.result"
+testId := A_TickCount "-" DllCall("GetCurrentProcessId", "UInt")
+SETTINGS_FILE := A_ScriptDir "\request-lifecycle-check-" testId ".ini"
+DEBUG_LOG_FILE := A_ScriptDir "\request-lifecycle-check-" testId ".log"
+RESULT_FILE := A_ScriptDir "\request-lifecycle-check-" testId ".result"
 RESPONSE_WINDOW_WIDTH := 800
 RESPONSE_WINDOW_HEIGHT := 480
 RESPONSE_BUTTON_WIDTH := 80
@@ -43,22 +44,29 @@ if FileExist(DEBUG_LOG_FILE)
 if FileExist(RESULT_FILE)
     FileDelete(RESULT_FILE)
 clipboardSnapshot := ClipboardAll()
+testExitCode := 0
 
 try {
-    ini := "[settings]`ndefault_api_key=local-test-key`nmax_retries=1`nretry_initial_delay=100`nretry_max_delay=100`nrequest_deadline=8000`ntimeout=5`nconnect_timeout=1`nsend_timeout=1`n"
+    ini := "[settings]`ndefault_api_key=local-test-key`ndebug=true`nmax_retries=1`nretry_initial_delay=100`nretry_max_delay=100`nrequest_deadline=8000`ntimeout=5`nconnect_timeout=1`nsend_timeout=1`n"
     ini .= "[local_test_mode]`nendpoint=http://127.0.0.1:" port "/generate`nmodel=local-test`nmax_tokens=50`ntemperature=0.1`ntop_p=1`napi_key=local-test-key`n"
-    ini .= "[local_test_prompt]`nreplace_selected=true`nresponse_type=popup`n"
+    ini .= "[local_test_prompt]`nreplace_selected=true`nresponse_type=popup`nresponse_start=::`nresponse_end=!!`n"
     FileAppend(ini, SETTINGS_FILE)
     A_Clipboard := "__request_lifecycle_clipboard_sentinel__"
     _requestMetrics := Map("totalStart", A_TickCount, "input_ms", 0, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
     _running := true
-    CallAPI("local_test_mode", "local_test_prompt", "safe test prompt: ", "safe test input", "")
+    CallAPI("local_test_mode", "local_test_prompt", "safe test prompt: ", "safe test input plus API context", "", "original source", "reviewed source", Map("hwnd", 12345, "pid", 0, "class", "", "controlHwnd", 0))
     if (_activeRequestContext["targetHwnd"] != 12345 || !_activeRequestContext["showPopup"] || _activeRequestContext["replaceSelected"] != "true")
         throw Error("request did not capture its target and output settings")
+    if (_activeRequestContext["originalSource"] != "original source" || _activeRequestContext["outputSource"] != "reviewed source" || _activeRequestContext["apiInput"] != "safe test input plus API context")
+        throw Error("request did not keep source, review output, and API context separate")
+    if (_activeRequestContext["responseStart"] != "::" || _activeRequestContext["responseEnd"] != "!!")
+        throw Error("request did not capture append formatting settings")
     _activeWin := 0
     _displayResponse := false
     _settingsCache["local_test_prompt.response_type"] := "paste"
     _settingsCache["local_test_prompt.replace_selected"] := "false"
+    _settingsCache["local_test_prompt.response_start"] := "changed"
+    _settingsCache["local_test_prompt.response_end"] := "changed"
     if (scenario == "cancel")
         SetTimer(CancelActiveRequest, -500)
 
@@ -74,6 +82,8 @@ try {
     if (scenario == "retry") {
         if !InStr(logContents, "outcome=completed") || !InStr(logContents, "retries=1")
             throw Error("429 retry did not complete exactly once")
+        if !InStr(logContents, "cleanup_ms=") || !InStr(logContents, "total_ms=")
+            throw Error("terminal request metrics did not include cleanup and total duration")
         if (A_Clipboard != "__request_lifecycle_clipboard_sentinel__")
             throw Error("popup response changed the clipboard")
         if WinExist("Response")
@@ -85,9 +95,10 @@ try {
         throw Error("unknown scenario")
     }
 } catch as e {
-    FileAppend("FAIL: " e.Message "`n", RESULT_FILE)
+    failureDetails := FileExist(DEBUG_LOG_FILE) ? FileRead(DEBUG_LOG_FILE) : "<request metrics log missing>"
+    FileAppend("FAIL: " e.Message " (line " e.Line ")`n" failureDetails, RESULT_FILE)
+    testExitCode := 1
     A_Clipboard := clipboardSnapshot
-    ExitApp(1)
 } finally {
     A_Clipboard := clipboardSnapshot
     if FileExist(SETTINGS_FILE)
@@ -96,4 +107,4 @@ try {
         FileDelete(DEBUG_LOG_FILE)
 }
 
-ExitApp(0)
+ExitApp(testExitCode)

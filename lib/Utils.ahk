@@ -21,6 +21,7 @@ ShowWaitTooltip() {
 
     if (_running) {
         _waitTooltipActive := true
+        SuppressNextWaitCursor(!IsWaitCursorEnabled())
         elapsedTime := (A_TickCount - _startTime) / 1000
         ToolTip "Generating response... " Format("{:0.2f}", elapsedTime) "s"
         SetTimer UpdateWaitTooltip, WAIT_TOOLTIP_UPDATE_INTERVAL
@@ -44,16 +45,20 @@ UpdateWaitTooltip() {
 ;# Clear wait tooltip and stop timer
 ClearWaitTooltip() {
     global _waitTooltipActive
+    wasActive := _waitTooltipActive
     _waitTooltipActive := false
+    SuppressNextWaitCursor(false)
     SetTimer UpdateWaitTooltip, 0  ; Kill the timer
-    ToolTip()  ; Clear the tooltip
+    if (wasActive)
+        ToolTip()  ; Clear the tooltip
+    SchedulePendingReloadIfIdle()
 }
 
 ;# Write debug message to log file
 LogDebug(msg) {
     global _debug, DEBUG_LOG_FILE
 
-    if (_debug != false) {
+    if (ParseBooleanValue(_debug, false)) {
         try {
             now := FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss")
             logMsg := "[" . now . "] " . msg . "`n"
@@ -62,6 +67,20 @@ LogDebug(msg) {
             ; Silently fail if unable to write to log file
         }
     }
+}
+
+;# Parse boolean-like values safely
+ParseBooleanValue(value, defaultValue := false) {
+    if (Type(value) == "Integer" || Type(value) == "Float")
+        return value != 0
+    if (Type(value) == "String") {
+        normalized := StrLower(Trim(value))
+        if (normalized == "true" || normalized == "1" || normalized == "yes" || normalized == "on")
+            return true
+        if (normalized == "false" || normalized == "0" || normalized == "no" || normalized == "off")
+            return false
+    }
+    return !!defaultValue
 }
 
 ;# Copy text to the system clipboard and report whether the write succeeded

@@ -1,66 +1,36 @@
 name: Build Release
-run-name: Build Release 🚀
+run-name: Build Release
 
-on: [push]
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
 
 jobs:
   Build-Release:
     runs-on: windows-latest
-    if: startsWith(github.ref, 'refs/tags/')
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Install AutoHotkey v2
+      - name: Install AutoHotkey v2 and Ahk2Exe
         shell: pwsh
-        run: |
-          $cwd = (Get-Item .).FullName;
-          
-          Invoke-WebRequest "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip" -OutFile "$cwd\ahk-v2.zip";
-          Expand-Archive -Path "$cwd\ahk-v2.zip" -DestinationPath "$cwd\_autohotkey\" -Force;
-          Remove-Item -Path "$cwd\ahk-v2.zip" -Force
+        run: .\.github\scripts\Install-AutoHotkey.ps1
 
-          Invoke-WebRequest "https://github.com/AutoHotkey/Ahk2Exe/releases/download/Ahk2Exe1.1.37.02a0a/Ahk2Exe1.1.37.02a0.zip" -OutFile "$cwd\Ahk2Exe.zip";
-          Expand-Archive -Path "$cwd\Ahk2Exe.zip" -DestinationPath "$cwd\_autohotkey\Compiler" -Force;
-          Remove-Item -Path "$cwd\Ahk2Exe.zip" -Force
-          
-          Write-Output ("$cwd\_autohotkey\;" + "$cwd\_autohotkey\Compiler") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Run Ahk2Exe
+      - name: Run AutoHotkey syntax and deterministic regression checks
         shell: pwsh
-        run: |
-          $cwd = (Get-Item .).FullName;
-          $command = "$cwd\_autohotkey\Compiler\Ahk2Exe.exe /silent verbose "
-          $command += '/in "$cwd\AI-Tools.ahk" '
-          $command += '/out "$cwd\AI-Tools.exe" '
-          $command += '/icon "$cwd\res\icon.ico" '
-          $command += '/base "$cwd\_autohotkey\AutoHotkey64.exe" '
-          Invoke-Expression $command
+        run: .\.github\scripts\Invoke-CiChecks.ps1
 
-      - name: Clean up directories and Create .zip
+      - name: Build and verify release archive from manifest
         shell: pwsh
-        run: |
-          $cwd = (Get-Item .).FullName;
-          Remove-Item "$cwd\_autohotkey" -Recurse
-          Remove-Item  "$cwd\.github" -Recurse
-          Remove-Item  "$cwd\.gitignore"
-          Remove-Item  "$cwd\CLAUDE.md"
-          $compress = @{
-            Path = "$cwd\*.*"
-            CompressionLevel = "Fastest"
-            DestinationPath = "$cwd\AI-Tools.zip"
-          }
-          Compress-Archive @compress
-
-      - name: List files in the repository
-        run: |
-          ls ${{ github.workspace }}
+        run: .\.github\scripts\New-ReleaseArchive.ps1 -OutputZip "${{ github.workspace }}\AI-Tools.zip"
 
       - name: Release
-        uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
           files: AI-Tools.zip
         env:
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

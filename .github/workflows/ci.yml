@@ -1,0 +1,32 @@
+name: Windows CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Install AutoHotkey v2 and Ahk2Exe
+        shell: pwsh
+        run: .\.github\scripts\Install-AutoHotkey.ps1
+
+      - name: Run AutoHotkey syntax and deterministic regression checks
+        shell: pwsh
+        run: .\.github\scripts\Invoke-CiChecks.ps1
+
+      - name: Build and verify release distribution archive
+        shell: pwsh
+        run: .\.github\scripts\New-ReleaseArchive.ps1 -OutputZip "$env:RUNNER_TEMP\AI-Tools.zip" -VerifyPrivateFileExclusion

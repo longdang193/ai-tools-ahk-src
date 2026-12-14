@@ -67,6 +67,12 @@ items=prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1
 To add the German rewrite levels to an existing installation, copy `[group_german]` and the `[prompt_german_b1_b2]` and `[prompt_german_b2_c1]` sections from `settings.ini.default`, then add `group_german` to `[popup_menu]` in the desired position. Keep your existing Natural German prompt and place it in `group_german` as the first item. If you already have a German explanation prompt such as `[prompt_explain_german]`, preserve its prompt instructions, set `menu_text="&E - German Explanation"` and `response_type=popup`, and keep that prompt's name in `[popup_menu]`. Otherwise, copy `[prompt_german_explanation]` from the default file and add it to `[popup_menu]`. Save the file, then choose **Reload settings** from the tray menu. The application does not merge or replace an existing `settings.ini`.
 
 
+### Safe response delivery and wait indicator
+
+Before pasting an asynchronous response, the app checks that the original window and focused control still match. Windows controls do not reliably expose the identity of the selected text, so the default unverified_target_policy=popup shows the response in a separate window when that selection cannot be confirmed. Set it to clipboard to copy the response for manual recovery, or to paste only if you explicitly accept automatic paste into an unverified selection. A demonstrably changed target is never pasted into.
+
+The wait indicator uses a tooltip by default. To replace the Windows system cursors while a request runs, set wait_cursor=true; optionally set cursor_wait_file to a cursor name or file. Cursor replacement is restored after normal request completion and orderly script exit.
+
 **Start with windows**  
 
 To have the script start when windows boots up, select "Start With Windows" from the tray icon.  

@@ -6,11 +6,14 @@ global _activeWin := 0
 global _pendingSelection := ""
 global _pendingSelectionReady := false
 global _lastInputAcquisitionMs := 0
+global _lastInputAcquisitionStart := 0
+global _activeTargetContext := ""
 
 ;# Intelligent text selection with process/class/title mapping
 SelectText() {
-    global _activeWin, _lastInputAcquisitionMs
+    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
     selectionStart := A_TickCount
+    _lastInputAcquisitionStart := selectionStart
     _activeWin := WinGetID("A")
     processSelection := Map()
     classSelection := Map()
@@ -109,36 +112,57 @@ SelectText() {
     }
 
     _lastInputAcquisitionMs := A_TickCount - selectionStart
+    _activeTargetContext := CaptureTargetContext(_activeWin)
     return text
 }
 
 ;# Get selected text from clipboard with validation
 GetTextFromClip() {
-    global _activeWin, _lastInputAcquisitionMs
+    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
     _activeWin := WinGetID("A")
     captureStart := A_TickCount
+    _lastInputAcquisitionStart := captureStart
     text := CaptureSelectedText(CLIPBOARD_WAIT_LONG)
     _lastInputAcquisitionMs := A_TickCount - captureStart
+    _activeTargetContext := CaptureTargetContext(_activeWin)
 
     return ValidateSelectedText(text)
 }
 
-;# Capture a selection without retaining clipboard state past this operation
+;# Capture a selection without claiming ownership of a resulting clipboard update
 CaptureSelectedText(waitSeconds := CLIPBOARD_WAIT_SHORT) {
-    clipboardSnapshot := ClipboardAll()
-    A_Clipboard := ""
-    ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
-
-    try {
-        Send "^c"
-        if !ClipWait(waitSeconds)
+    global _activeWin
+    initialSequence := DllCall("GetClipboardSequenceNumber", "UInt")
+    captureStart := A_TickCount
+    Send "^c"
+    loop {
+        if (DllCall("GetClipboardSequenceNumber", "UInt") != initialSequence)
+            return ClipboardUpdateFromTarget(_activeWin) ? A_Clipboard : ""
+        if (A_TickCount - captureStart >= waitSeconds * 1000)
             return ""
-        text := A_Clipboard
-        ownedSequence := DllCall("GetClipboardSequenceNumber", "UInt")
-        return text
-    } finally {
-        RestoreClipboardIfOwned(clipboardSnapshot, ownedSequence)
+        Sleep SLEEP_AFTER_CLIPBOARD
     }
+}
+
+; A sequence change alone cannot identify its writer. Accept copied input only
+; when Windows reports the captured target process as the clipboard owner.
+ClipboardUpdateFromTarget(targetHwnd) {
+    if !targetHwnd
+        return false
+    try {
+        if (WinGetID("A") != targetHwnd)
+            return false
+    } catch {
+        return false
+    }
+    ownerHwnd := DllCall("GetClipboardOwner", "Ptr")
+    if !ownerHwnd
+        return false
+    ownerPid := 0
+    DllCall("GetWindowThreadProcessId", "Ptr", ownerHwnd, "UInt*", &ownerPid, "UInt")
+    try return ownerPid && ownerPid == WinGetPID("ahk_id " targetHwnd)
+    catch
+        return false
 }
 
 RestoreClipboardIfOwned(snapshot, ownedSequence) {
@@ -150,6 +174,28 @@ RestoreClipboardIfOwned(snapshot, ownedSequence) {
     } catch {
         return false
     }
+}
+
+; Capture identities that can be compared before delayed output. Selection identity
+; itself is not exposed reliably across arbitrary Windows controls.
+CaptureTargetContext(hwnd := 0) {
+    if !hwnd {
+        try hwnd := WinGetID("A")
+        catch
+            hwnd := 0
+    }
+    if !hwnd
+        return ""
+
+    target := Map("hwnd", hwnd, "pid", 0, "class", "", "controlHwnd", 0)
+    try target["pid"] := WinGetPID("ahk_id " hwnd)
+    try target["class"] := WinGetClass("ahk_id " hwnd)
+    try {
+        control := ControlGetFocus("ahk_id " hwnd)
+        if (control != "")
+            target["controlHwnd"] := ControlGetHwnd(control, "ahk_id " hwnd)
+    }
+    return target
 }
 
 ValidateSelectedText(text) {

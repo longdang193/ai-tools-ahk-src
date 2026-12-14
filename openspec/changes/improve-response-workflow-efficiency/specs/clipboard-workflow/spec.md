@@ -38,3 +38,40 @@ Paste output MUST use a separate clipboard transaction whose snapshot is taken i
 
 - **WHEN** the output target cannot be activated
 - **THEN** the generated result remains available to the user and the failure is reported without silently losing output
+
+### Requirement: Validate the asynchronous output target
+
+Before automatic paste, the application MUST validate captured window and process identity and focused-control or selection identity where reliably available. It MUST NOT paste into a demonstrably changed target or reconstruct a possibly changed selection. Window-handle or process equality alone MUST NOT prove that the original document, tab, cursor, or selection is unchanged.
+
+#### Scenario: Target changes during generation
+
+- **WHEN** the original document, tab, focus, or selection is demonstrably changed before the response is delivered
+- **THEN** the application does not paste into that target and makes the generated response recoverable
+
+#### Scenario: Target identity is unverifiable
+
+- **WHEN** the application cannot reliably establish whether the original selection remains active
+- **THEN** it follows the configured unverified-target policy and reports the chosen recovery outcome
+
+#### Scenario: Captured target is temporarily not foreground
+
+- **WHEN** the captured target window still exists with matching process, class, and focused control but is not foreground when the response arrives
+- **THEN** foreground status alone does not classify the target as changed; when the configured policy permits paste, the application activates the captured target and validates it again before pasting
+
+### Requirement: Define recovery for unverifiable targets
+
+For targets whose selection identity cannot be verified, the application MUST follow a documented, configurable safety policy and preserve generated output through a recovery route.
+
+#### Scenario: Unverified target uses recovery policy
+
+- **WHEN** selection identity cannot be established reliably
+- **THEN** the configured policy determines whether output is shown in a response window or copied for recovery, and automatic paste occurs only if that policy explicitly permits it
+
+### Requirement: Make clipboard ownership detection conservative
+
+Clipboard sequence numbers MAY be used to detect possible interference but MUST NOT be treated as proof that a clipboard update came from the application. The application MUST minimize clipboard ownership windows and MUST NOT restore a saved snapshot over content that may have been written by the user or another process. Normal capture and paste paths MUST preserve supported clipboard formats.
+
+#### Scenario: External update occurs during capture
+
+- **WHEN** another process changes the clipboard during an input-capture transaction
+- **THEN** the application detects or conservatively assumes interference and does not overwrite that external content during restoration
