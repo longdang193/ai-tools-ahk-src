@@ -18,6 +18,7 @@ if FileExist(RESULT_FILE)
 clipboardSnapshot := ClipboardAll()
 
 try {
+    CheckEqual("initial input acquisition timing", _lastInputAcquisitionMs, 0)
     FileAppend("[known]`nvalue=kept`n", SETTINGS_FILE)
     CheckEqual("cached setting", GetSetting("known", "value", "fallback"), "kept")
     CheckEqual("missing key first fallback", GetSetting("known", "missing", "first"), "first")

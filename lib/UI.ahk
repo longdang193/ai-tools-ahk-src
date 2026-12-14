@@ -317,15 +317,43 @@ ShowResponseWindow(text, targetHwnd := unset) {
     }
 
     closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
-    closeButton.OnEvent("Click", (*) => MyGui.Destroy())
-    MyGui.OnEvent("Close", (*) => MyGui.Destroy())
-    MyGui.OnEvent("Escape", (*) => MyGui.Destroy())
+    closeButton.OnEvent("Click", (*) => CloseResponseWindow(MyGui))
+    MyGui.OnEvent("Close", (*) => CloseResponseWindow(MyGui))
+    MyGui.OnEvent("Escape", (*) => CloseResponseWindow(MyGui))
+    HotIfWinActive("ahk_id " MyGui.Hwnd)
+    HotKey("^a", (*) => SelectResponseText(browser))
+    HotKey("^c", (*) => CopyResponseSelection(browser))
+    HotIfWinActive()
     MyGui.Show("AutoSize Center")
     browserControl.Focus()
     MyGui.GetPos(&x, &y, &w, &h)
     closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
     MyGui.OnEvent("Size", ResponseGui_Size)
     return MyGui
+}
+
+SelectResponseText(browser) {
+    try browser.document.body.createTextRange().select()
+}
+
+CopyResponseSelection(browser) {
+    try {
+        selectedText := browser.document.selection.createRange().text
+        if (selectedText != "")
+            A_Clipboard := selectedText
+    }
+}
+
+ReleaseResponseHotkeys(hwnd) {
+    HotIfWinActive("ahk_id " hwnd)
+    HotKey("^a", "Off")
+    HotKey("^c", "Off")
+    HotIfWinActive()
+}
+
+CloseResponseWindow(gui) {
+    ReleaseResponseHotkeys(gui.Hwnd)
+    gui.Destroy()
 }
 
 GetResponseCSS() {

@@ -5,6 +5,7 @@
 global _activeWin := 0
 global _pendingSelection := ""
 global _pendingSelectionReady := false
+global _lastInputAcquisitionMs := 0
 
 ;# Intelligent text selection with process/class/title mapping
 SelectText() {

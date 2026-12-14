@@ -25,53 +25,28 @@ responseGui := ShowResponseWindow("marker_alpha selectable_word`nmarker_omega")
 if !IsObject(responseGui)
     ExitApp(1)
 
-HotIfWinActive("ahk_id " responseGui.Hwnd)
-HotKey("^F9", SetClipboardSentinel)
-HotKey("^F10", CheckSelectedCopy)
-HotKey("^F11", CheckSelectAllCopy)
-HotKey("^F12", CheckNoSelectionCopy)
-HotIfWinActive()
-
 try {
-    WinWaitClose("ahk_id " responseGui.Hwnd)
+    browser := responseGui["IE"].Value
+    range := browser.document.body.createTextRange()
+    range.findText("marker_alpha")
+    range.select()
+    CopyResponseSelection(browser)
+    _viewerChecks["selection"] := A_Clipboard == "marker_alpha"
+
+    SelectResponseText(browser)
+    CopyResponseSelection(browser)
+    _viewerChecks["selectAll"] := InStr(A_Clipboard, "marker_alpha") && InStr(A_Clipboard, "marker_omega")
+
+    A_Clipboard := "__response_viewer_clipboard_sentinel__"
+    range := browser.document.body.createTextRange()
+    range.collapse(true)
+    range.select()
+    CopyResponseSelection(browser)
+    _viewerChecks["noSelection"] := A_Clipboard == "__response_viewer_clipboard_sentinel__"
 } finally {
-    HotIfWinActive("ahk_id " responseGui.Hwnd)
-    HotKey("^F9", "Off")
-    HotKey("^F10", "Off")
-    HotKey("^F11", "Off")
-    HotKey("^F12", "Off")
-    HotIfWinActive()
+    CloseResponseWindow(responseGui)
     A_Clipboard := clipboardSnapshot
 }
 
 passed := _viewerChecks["selection"] && _viewerChecks["selectAll"] && _viewerChecks["noSelection"]
 ExitApp(passed ? 0 : 1)
-
-SetClipboardSentinel(*) {
-    A_Clipboard := "__response_viewer_clipboard_sentinel__"
-    ToolTip("No-selection check armed: click blank response space, press Ctrl+C, then Ctrl+F12.")
-    SetTimer(() => ToolTip(), -5000)
-}
-
-CheckSelectedCopy(*) {
-    global _viewerChecks
-    copied := A_Clipboard
-    _viewerChecks["selection"] := InStr(copied, "marker_alpha") && !InStr(copied, "marker_omega")
-    ToolTip(_viewerChecks["selection"] ? "Selected-text copy passed." : "Selected-text copy failed.")
-    SetTimer(() => ToolTip(), -2000)
-}
-
-CheckSelectAllCopy(*) {
-    global _viewerChecks
-    copied := A_Clipboard
-    _viewerChecks["selectAll"] := InStr(copied, "marker_alpha") && InStr(copied, "marker_omega")
-    ToolTip(_viewerChecks["selectAll"] ? "Select-all copy passed." : "Select-all copy failed.")
-    SetTimer(() => ToolTip(), -2000)
-}
-
-CheckNoSelectionCopy(*) {
-    global _viewerChecks
-    _viewerChecks["noSelection"] := A_Clipboard == "__response_viewer_clipboard_sentinel__"
-    ToolTip(_viewerChecks["noSelection"] ? "No-selection clipboard check passed." : "No-selection clipboard check failed.")
-    SetTimer(() => ToolTip(), -2000)
-}

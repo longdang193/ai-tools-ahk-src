@@ -1,0 +1,6 @@
+!.worktrees/
+!.worktrees/feature_prompt-review-window/
+!.worktrees/feature_prompt-review-window/docs/
+!.worktrees/feature_prompt-review-window/docs/superpowers/
+!.worktrees/feature_prompt-review-window/docs/superpowers/plans/
+!.worktrees/feature_prompt-review-window/docs/superpowers/specs/
