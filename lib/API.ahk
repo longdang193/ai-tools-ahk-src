@@ -892,8 +892,9 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
             _requestMetrics["input_ms"] := _lastInputAcquisitionMs
             if (_lastInputAcquisitionStart)
                 _requestMetrics["totalStart"] := _lastInputAcquisitionStart
-        } catch {
+        } catch as e {
             _requestMetrics["outcome"] := "input_error"
+            NotifyOutputRouting("Unable to capture input: " e.Message)
             return
         }
         originalSource := input

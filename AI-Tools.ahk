@@ -269,13 +269,16 @@ RunPopupMenuWithSelection(*) {
 
 RunPopupMenu(*) {
     global _popupMenuOpen, _pendingSelection, _pendingSelectionReady
-    _pendingSelection := ""
-    _pendingSelectionReady := false
+    targetHwnd := WinGetID("A")
+    _pendingSelection := CaptureExistingSelection(targetHwnd)
+    _pendingSelectionReady := true
     _popupMenuOpen := true
     try {
         ShowPopupMenu()
     } finally {
         _popupMenuOpen := false
+        _pendingSelection := ""
+        _pendingSelectionReady := false
         SchedulePendingReloadIfIdle()
     }
 }

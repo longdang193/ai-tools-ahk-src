@@ -36,13 +36,14 @@ SelectText() {
 
     activeProcess := WinGetProcessName("A")
     activeProcessLower := (activeProcess ? StrLower(activeProcess) : "")
+    strategy := GetSelectionStrategy(activeProcess)
     activeClass := WinGetClass("A")
     activeTitle := WinGetTitle("A")
 
-    selected := false
-    matchedBy := "none"    ; one of: process, class, title, fallback, none
-    matchedKey := ""
-    matchedCmd := ""
+    selected := strategy["preserveSelection"]
+    matchedBy := selected ? "process" : "none"    ; one of: process, class, title, fallback, none
+    matchedKey := selected ? activeProcessLower : ""
+    matchedCmd := selected ? "preserve-selection" : ""
 
     ; Try process-specific selection first (case-insensitive)
     if (activeProcessLower != "" && processSelection.Has(activeProcessLower)) {
@@ -97,11 +98,11 @@ SelectText() {
     }
 
     Sleep SLEEP_AFTER_SELECTION
-    text := CaptureSelectedText()
+    text := CaptureSelectedText(CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowBrokeredOwner"])
 
-    if StrLen(text) < MIN_TEXT_LENGTH {
+    if (StrLen(text) < MIN_TEXT_LENGTH && strategy["allowSelectAllFallback"]) {
         Send "^a"
-        text := CaptureSelectedText()
+        text := CaptureSelectedText(CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowBrokeredOwner"])
     }
 
     ; Log the selection decision (which mapping was used and contextual info)
@@ -118,35 +119,59 @@ SelectText() {
 
 ;# Get selected text from clipboard with validation
 GetTextFromClip() {
-    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
-    _activeWin := WinGetID("A")
-    captureStart := A_TickCount
-    _lastInputAcquisitionStart := captureStart
-    text := CaptureSelectedText(CLIPBOARD_WAIT_LONG)
-    _lastInputAcquisitionMs := A_TickCount - captureStart
-    _activeTargetContext := CaptureTargetContext(_activeWin)
-
+    text := CaptureExistingSelection()
     return ValidateSelectedText(text)
 }
 
-;# Capture a selection without claiming ownership of a resulting clipboard update
-CaptureSelectedText(waitSeconds := CLIPBOARD_WAIT_SHORT) {
+; Capture selection from a known foreground target before UI changes active window.
+CaptureExistingSelection(targetHwnd := 0) {
+    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
+    global CLIPBOARD_WAIT_LONG
+    if !targetHwnd {
+        try targetHwnd := WinGetID("A")
+        catch
+            return ""
+    }
+    _activeWin := targetHwnd
+    captureStart := A_TickCount
+    _lastInputAcquisitionStart := captureStart
+    try processName := WinGetProcessName("ahk_id " targetHwnd)
+    catch
+        return ""
+    strategy := GetSelectionStrategy(processName)
+    text := CaptureSelectedText(CLIPBOARD_WAIT_LONG, strategy["copyCommand"], strategy["allowBrokeredOwner"])
+    _lastInputAcquisitionMs := A_TickCount - captureStart
+    _activeTargetContext := CaptureTargetContext(targetHwnd)
+
+    return text
+}
+
+; Return the copy and selection behavior for the active application.
+GetSelectionStrategy(processName) {
+    if (StrLower(String(processName)) == "windowsterminal.exe")
+        return Map("preserveSelection", true, "copyCommand", "^+c", "allowSelectAllFallback", false, "allowBrokeredOwner", true)
+    return Map("preserveSelection", false, "copyCommand", "^c", "allowSelectAllFallback", true, "allowBrokeredOwner", false)
+}
+
+;# Capture selected text without taking ownership of or restoring the clipboard
+CaptureSelectedText(waitSeconds := CLIPBOARD_WAIT_SHORT, copyCommand := "^c", allowBrokeredOwner := false) {
     global _activeWin
+    global SLEEP_AFTER_CLIPBOARD
     initialSequence := DllCall("GetClipboardSequenceNumber", "UInt")
     captureStart := A_TickCount
-    Send "^c"
+    Send copyCommand
     loop {
         if (DllCall("GetClipboardSequenceNumber", "UInt") != initialSequence)
-            return ClipboardUpdateFromTarget(_activeWin) ? A_Clipboard : ""
+            return ClipboardUpdateFromTarget(_activeWin, allowBrokeredOwner) ? A_Clipboard : ""
         if (A_TickCount - captureStart >= waitSeconds * 1000)
             return ""
         Sleep SLEEP_AFTER_CLIPBOARD
     }
 }
 
-; A sequence change alone cannot identify its writer. Accept copied input only
-; when Windows reports the captured target process as the clipboard owner.
-ClipboardUpdateFromTarget(targetHwnd) {
+; A sequence change alone cannot identify its writer. Require the captured target
+; to remain foreground; accept a brokered owner only for Windows Terminal's copy action.
+ClipboardUpdateFromTarget(targetHwnd, allowBrokeredOwner := false) {
     if !targetHwnd
         return false
     try {
@@ -156,13 +181,19 @@ ClipboardUpdateFromTarget(targetHwnd) {
         return false
     }
     ownerHwnd := DllCall("GetClipboardOwner", "Ptr")
-    if !ownerHwnd
-        return false
-    ownerPid := 0
-    DllCall("GetWindowThreadProcessId", "Ptr", ownerHwnd, "UInt*", &ownerPid, "UInt")
-    try return ownerPid && ownerPid == WinGetPID("ahk_id " targetHwnd)
+    targetPid := 0
+    try targetPid := WinGetPID("ahk_id " targetHwnd)
     catch
         return false
+    if !ownerHwnd
+        return IsClipboardOwnerAllowed(0, targetPid, allowBrokeredOwner)
+    ownerPid := 0
+    DllCall("GetWindowThreadProcessId", "Ptr", ownerHwnd, "UInt*", &ownerPid, "UInt")
+    return IsClipboardOwnerAllowed(ownerPid, targetPid, allowBrokeredOwner)
+}
+
+IsClipboardOwnerAllowed(ownerPid, targetPid, allowBrokeredOwner := false) {
+    return targetPid && (allowBrokeredOwner || (ownerPid && ownerPid == targetPid))
 }
 
 RestoreClipboardIfOwned(snapshot, ownedSequence) {

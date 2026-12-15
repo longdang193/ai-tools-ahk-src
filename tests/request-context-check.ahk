@@ -15,6 +15,8 @@ DEFAULT_MAX_TOKENS := 1000
 DEFAULT_TEMPERATURE := 0.7
 DEFAULT_TOP_P := 1.0
 WINDOW_ACTIVATION_TIMEOUT := 2
+CLIPBOARD_WAIT_LONG := 2
+SLEEP_AFTER_CLIPBOARD := 50
 SLEEP_BEFORE_RESTORE := 50
 MIN_TEXT_LENGTH := 1
 routingNotifications := []
@@ -25,12 +27,34 @@ if FileExist(RESULT_FILE)
     FileDelete(RESULT_FILE)
 
 try {
-    ini := "[mode_openai]`nmodel=configured-openai`nmax_tokens=73`ntemperature=0.25`ntop_p=0.85`nfrequency_penalty=0.2`npresence_penalty=-0.3`nstop=END`n"
+    ini := "[settings]`ndefault_mode=mode_openai`n"
+    ini .= "[mode_openai]`nmodel=configured-openai`nmax_tokens=73`ntemperature=0.25`ntop_p=0.85`nfrequency_penalty=0.2`npresence_penalty=-0.3`nstop=END`n"
     ini .= "[mode_gemini]`nmodel=configured-gemini`nmax_tokens=91`ntemperature=0.4`ntop_p=0.9`nstop=STOP`nthinking_budget=8192`n"
     ini .= "[mode_unsupported]`nmodel=configured-openai`nbest_of=2`n"
-    ini .= "[prompt_context]`nprompt_system=context system`nreplace_selected=false`nresponse_start=::`nresponse_end=!!`nresponse_type=popup`n"
+    ini .= "[prompt_context]`nprompt=context prompt`nmode=mode_openai`nprompt_system=context system`nreplace_selected=false`nresponse_start=::`nresponse_end=!!`nresponse_type=popup`n"
     FileAppend(ini, SETTINGS_FILE)
     _settingsCache := Map()
+
+    terminalStrategy := GetSelectionStrategy("WindowsTerminal.exe")
+    CheckEqual("Windows Terminal preserves the existing selection", terminalStrategy["preserveSelection"], true)
+    CheckEqual("Windows Terminal uses its copy shortcut", terminalStrategy["copyCommand"], "^+c")
+    CheckEqual("Windows Terminal avoids select-all fallback", terminalStrategy["allowSelectAllFallback"], false)
+    CheckEqual("Windows Terminal allows broker-owned copy", IsClipboardOwnerAllowed(200, 100, terminalStrategy["allowBrokeredOwner"]), true)
+    CheckEqual("Windows Terminal accepts ownerless host clipboard copy", IsClipboardOwnerAllowed(0, 100, terminalStrategy["allowBrokeredOwner"]), true)
+    editorStrategy := GetSelectionStrategy("notepad.exe")
+    CheckEqual("other apps keep regular selection behavior", editorStrategy["preserveSelection"], false)
+    CheckEqual("other apps keep Ctrl+C", editorStrategy["copyCommand"], "^c")
+    CheckEqual("other apps reject foreign clipboard owners", IsClipboardOwnerAllowed(200, 100, editorStrategy["allowBrokeredOwner"]), false)
+    CheckEqual("other apps accept their own clipboard owner", IsClipboardOwnerAllowed(100, 100, editorStrategy["allowBrokeredOwner"]), true)
+
+    routingNotifications := []
+    _outputRoutingHooks := Map("notify", RecordRoutingNotification)
+    _debug := false
+    PromptHandler("prompt_context", false, "")
+    CheckEqual("input acquisition failure is visible", routingNotifications.Length, 1)
+    CheckEqual("input acquisition error explains the failure", routingNotifications[1], "Unable to capture input: No text selected")
+    CheckEqual("input acquisition failure releases the request guard", _running, false)
+    _outputRoutingHooks := ""
 
     openai := GetBody("mode_openai", "prompt_context", "prompt:", "reviewed input", " tail")
     CheckEqual("OpenAI configured model", openai["model"], "configured-openai")
@@ -84,6 +108,9 @@ try {
         if !WinWaitActive("ahk_id " targetGui.Hwnd, , 2)
             throw Error("Could not activate the target test window")
         targetEdit.Focus()
+        targetEdit.Value := "selected terminal text"
+        Send "^a"
+        CheckEqual("capture uses the window that opened the menu", CaptureExistingSelection(targetGui.Hwnd), "selected terminal text")
         targetContext := CaptureTargetContext(targetGui.Hwnd)
         otherGui.Show("w240 h80")
         WinActivate("ahk_id " otherGui.Hwnd)
@@ -120,7 +147,7 @@ try {
         otherGui.Destroy()
     }
 } catch as e {
-    FileAppend("FAIL: " e.Message "`n", RESULT_FILE)
+    FileAppend("FAIL: " e.Message " (line " e.Line ")`n", RESULT_FILE)
     ExitApp(1)
 } finally {
     if FileExist(SETTINGS_FILE)

@@ -11,6 +11,16 @@ The application MUST capture and validate automatically selected input once and 
 - **WHEN** automatic selection produces valid text
 - **THEN** the same captured text is passed to the prompt without a second copy operation
 
+#### Scenario: Windows Terminal selection is preserved
+
+- **WHEN** the active process is Windows Terminal and the user invokes a prompt with text already selected
+- **THEN** the application captures the selection from the invoking window before showing the prompt menu, uses the terminal copy shortcut, and does not replace the selection
+
+#### Scenario: Input capture fails
+
+- **WHEN** selected text cannot be acquired or validated
+- **THEN** the application reports the capture failure instead of silently abandoning the prompt
+
 #### Scenario: Automatic selection needs fallback
 
 - **WHEN** the initial automatic capture is empty or invalid
@@ -69,9 +79,14 @@ For targets whose selection identity cannot be verified, the application MUST fo
 
 ### Requirement: Make clipboard ownership detection conservative
 
-Clipboard sequence numbers MAY be used to detect possible interference but MUST NOT be treated as proof that a clipboard update came from the application. The application MUST minimize clipboard ownership windows and MUST NOT restore a saved snapshot over content that may have been written by the user or another process. Normal capture and paste paths MUST preserve supported clipboard formats.
+Sequence numbers MAY signal clipboard interference but MUST NOT alone establish authorship. Input capture MUST confirm that the target remains foreground. Windows Terminal MAY accept a broker-owned or ownerless update after its explicit copy shortcut. Clipboard handling MUST preserve supported formats and MUST NOT restore older contents over intervening changes.
 
 #### Scenario: External update occurs during capture
 
 - **WHEN** another process changes the clipboard during an input-capture transaction
 - **THEN** the application detects or conservatively assumes interference and does not overwrite that external content during restoration
+
+#### Scenario: Windows Terminal brokers its copy update
+
+- **WHEN** the Windows Terminal copy shortcut changes the clipboard sequence while the captured terminal remains foreground, but the clipboard owner is a broker process or is unavailable
+- **THEN** the terminal selection is accepted; other applications still require clipboard ownership to match their target process

@@ -37,6 +37,7 @@ These requirements come from the static review of `e7e8a3292f7bee0394ffcc40efea0
 - [x] 4.5 Make wait-cursor replacement opt-in, preserve explicit user preferences, and clean up only acquired cursor resources on orderly shutdown.
 - [x] 4.6 Correct menu validation so malformed entries do not hide unrelated valid entries, accelerator collisions resolve deterministically or remain mouse-selectable, diagnostics are actionable, and review never silently changes prompt identity.
 - [x] 4.7 Make clipboard ownership detection conservative; treat sequence-number changes as interference evidence, not proof of ownership.
+- [x] 4.8 Capture the selected text before showing the menu, accept Windows Terminal brokered or ownerless copy updates while it remains foreground, and report capture failures visibly.
 
 ### Phase 2 — Provider, viewer, and automation
 
