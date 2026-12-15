@@ -95,6 +95,11 @@ Request measurements MUST begin at the user action boundary and include applicab
 - **WHEN** capture, validation, review, or cancellation ends a request before dispatch
 - **THEN** its measurements record the elapsed applicable stages and truthful terminal outcome
 
+#### Scenario: Input is captured before menu selection
+
+- **WHEN** a target strategy captures input before showing a prompt menu and the user later selects a prompt
+- **THEN** the request reports the actual input-capture duration once and keeps menu wait separate from API processing time
+
 #### Scenario: Baseline is compared with a change
 
 - **WHEN** an efficiency improvement is claimed

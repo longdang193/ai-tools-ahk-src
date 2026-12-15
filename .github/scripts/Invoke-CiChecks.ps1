@@ -173,6 +173,8 @@ function Run-DeterministicTest {
 
 Run-DeterministicTest -Label "tests/runtime-checks.ahk" -ScriptPath (Join-Path $testsDir "runtime-checks.ahk")
 Run-DeterministicTest -Label "tests/request-context-check.ahk" -ScriptPath (Join-Path $testsDir "request-context-check.ahk")
+Run-DeterministicTest -Label "tests/selection-workflow-check.ahk" -ScriptPath (Join-Path $testsDir "selection-workflow-check.ahk")
+Run-DeterministicTest -Label "tests/menu-request-timing-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "menu-request-timing-check.ahk")
 Run-DeterministicTest -Label "tests/prompt-menu-groups-check.ahk (non-interactive)" -ScriptPath (Join-Path $testsDir "prompt-menu-groups-check.ahk")
 Run-DeterministicTest -Label "tests/prompt-output-routing-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "prompt-output-routing-check.ahk")
 

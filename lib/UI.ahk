@@ -7,6 +7,7 @@ global _displayResponse := false
 global _responseViewers := Map()
 global _responseHotkeyRefCounts := Map("^a", 0, "^c", 0)
 global _responseCssCache := unset
+global _lastMenuOpenMetrics := ""
 
 ;# Return popup menu configuration from active generation when pinned, otherwise parse SETTINGS_FILE
 GetPopupMenuConfiguration() {
@@ -306,13 +307,144 @@ DispatchPromptMenuItem(promptName, dispatchFn := "", *) {
 DispatchPromptMenuSelection(promptName) {
     global _pendingSelection, _pendingSelectionReady
     if (_pendingSelectionReady) {
-        input := _pendingSelection
+        captured := _pendingSelection
         _pendingSelection := ""
         _pendingSelectionReady := false
-        PromptHandler(promptName, false, input)
+        if (IsObject(captured)) {
+            targetContext := captured.Get("targetContext", "")
+            PromptHandler(promptName, false, captured, targetContext)
+        } else {
+            PromptHandler(promptName, false, captured)
+        }
     } else {
         PromptHandler(promptName)
     }
+}
+
+IsRequestOrCaptureBusy() {
+    global _running, _captureActive, _popupMenuOpen
+    return (IsSet(_running) && _running)
+        || (IsSet(_captureActive) && _captureActive)
+        || (IsSet(_popupMenuOpen) && _popupMenuOpen)
+}
+
+ShowBusyTooltip(message := "Request already in progress. Please wait for it to complete.", hooks := "") {
+    global TOOLTIP_CLEAR_DELAY
+    if (IsObject(hooks) && hooks.Has("busyNotify")) {
+        hooks["busyNotify"].Call(message)
+        return
+    }
+    clearDelay := IsSet(TOOLTIP_CLEAR_DELAY) ? TOOLTIP_CLEAR_DELAY : 2000
+    ToolTip(message)
+    SetTimer(() => ToolTip(), -clearDelay)
+}
+
+ClearPendingCaptureContext() {
+    global _pendingSelection, _pendingSelectionReady, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
+    _pendingSelection := ""
+    _pendingSelectionReady := false
+    _lastInputAcquisitionMs := 0
+    _lastInputAcquisitionStart := 0
+    _activeTargetContext := ""
+}
+
+GetMenuTargetWindow(hooks := "") {
+    if (IsObject(hooks) && hooks.Has("getTargetWindow"))
+        return hooks["getTargetWindow"].Call()
+    try return WinGetID("A")
+    catch
+        return 0
+}
+
+GetMenuTargetProcessName(targetHwnd, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("getProcessName"))
+        return hooks["getProcessName"].Call(targetHwnd)
+    if (!targetHwnd)
+        return ""
+    try return WinGetProcessName("ahk_id " targetHwnd)
+    catch
+        return ""
+}
+
+CaptureMenuSelection(targetHwnd, waitSeconds, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("captureSelection"))
+        return hooks["captureSelection"].Call(targetHwnd, waitSeconds)
+    return CaptureExistingSelection(targetHwnd, waitSeconds)
+}
+
+ShowMenuForHotkey(hooks := "") {
+    if (IsObject(hooks) && hooks.Has("showMenu"))
+        return hooks["showMenu"].Call()
+    ShowPopupMenu()
+}
+
+RecordMenuOpenMetrics(captureBeforeMenu, startedAt, captureElapsedMs := 0, outcome := "shown") {
+    global _lastMenuOpenMetrics
+    menuOpenMs := A_TickCount - startedAt
+    _lastMenuOpenMetrics := Map(
+        "captureBeforeMenu", !!captureBeforeMenu,
+        "menuOpenMs", menuOpenMs,
+        "captureMs", captureElapsedMs,
+        "outcome", outcome
+    )
+    LogDebug(Format("menu_open_metrics outcome={} capture_before_menu={} menu_open_ms={} capture_ms={}", outcome, captureBeforeMenu ? 1 : 0, menuOpenMs, captureElapsedMs))
+    return _lastMenuOpenMetrics
+}
+
+ExecutePopupMenuHotkey(hooks := "") {
+    global _captureActive, _popupMenuOpen, _pendingSelection, _pendingSelectionReady
+    global CLIPBOARD_WAIT_SHORT
+
+    if (IsRequestOrCaptureBusy()) {
+        ShowBusyTooltip("Request already in progress. Please wait for it to complete.", hooks)
+        return false
+    }
+
+    menuEntryStart := A_TickCount
+    targetHwnd := GetMenuTargetWindow(hooks)
+    processName := GetMenuTargetProcessName(targetHwnd, hooks)
+    strategy := GetSelectionStrategy(processName)
+    waitSeconds := IsSet(CLIPBOARD_WAIT_SHORT) ? CLIPBOARD_WAIT_SHORT : 1
+    captureElapsedMs := 0
+
+    if (strategy["captureBeforeMenu"]) {
+        _captureActive := true
+        try {
+            capture := CaptureMenuSelection(targetHwnd, waitSeconds, hooks)
+            captureElapsedMs := IsObject(capture) ? capture.Get("elapsedMs", 0) : 0
+            _pendingSelection := capture
+            _pendingSelectionReady := true
+            _popupMenuOpen := true
+        } finally {
+            _captureActive := false
+            if (!_popupMenuOpen) {
+                RecordMenuOpenMetrics(true, menuEntryStart, captureElapsedMs, "capture_error")
+                ClearPendingCaptureContext()
+                SchedulePendingReloadIfIdle()
+            }
+        }
+    } else {
+        ClearPendingCaptureContext()
+        _popupMenuOpen := true
+    }
+
+    if (!_popupMenuOpen)
+        return false
+
+    RecordMenuOpenMetrics(strategy["captureBeforeMenu"], menuEntryStart, captureElapsedMs, "shown")
+    try {
+        ShowMenuForHotkey(hooks)
+    } finally {
+        _popupMenuOpen := false
+        if (_pendingSelectionReady) {
+            ClearPendingCaptureContext()
+        } else {
+            _pendingSelection := ""
+            _pendingSelectionReady := false
+        }
+        SchedulePendingReloadIfIdle()
+    }
+    return true
 }
 
 ;# Strip AHK menu accelerator markers from a label (single &, keep literal && as &)

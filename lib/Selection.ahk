@@ -98,11 +98,13 @@ SelectText() {
     }
 
     Sleep SLEEP_AFTER_SELECTION
-    text := CaptureSelectedText(CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowBrokeredOwner"])
+    capture := CaptureSelectedText(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowUnverifiedClipboardOwner"])
+    text := capture["text"]
 
-    if (StrLen(text) < MIN_TEXT_LENGTH && strategy["allowSelectAllFallback"]) {
+    if ShouldUseSelectAllFallback(strategy, capture) {
         Send "^a"
-        text := CaptureSelectedText(CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowBrokeredOwner"])
+        capture := CaptureSelectedText(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy["allowUnverifiedClipboardOwner"])
+        text := capture["text"]
     }
 
     ; Log the selection decision (which mapping was used and contextual info)
@@ -119,59 +121,123 @@ SelectText() {
 
 ;# Get selected text from clipboard with validation
 GetTextFromClip() {
-    text := CaptureExistingSelection()
-    return ValidateSelectedText(text)
+    capture := CaptureExistingSelection()
+    return ValidateSelectedText(capture["text"])
 }
 
 ; Capture selection from a known foreground target before UI changes active window.
-CaptureExistingSelection(targetHwnd := 0) {
+CaptureExistingSelection(targetHwnd := 0, waitSeconds := CLIPBOARD_WAIT_SHORT) {
     global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
-    global CLIPBOARD_WAIT_LONG
     if !targetHwnd {
         try targetHwnd := WinGetID("A")
         catch
-            return ""
+            targetHwnd := 0
     }
-    _activeWin := targetHwnd
     captureStart := A_TickCount
     _lastInputAcquisitionStart := captureStart
-    try processName := WinGetProcessName("ahk_id " targetHwnd)
-    catch
-        return ""
-    strategy := GetSelectionStrategy(processName)
-    text := CaptureSelectedText(CLIPBOARD_WAIT_LONG, strategy["copyCommand"], strategy["allowBrokeredOwner"])
-    _lastInputAcquisitionMs := A_TickCount - captureStart
-    _activeTargetContext := CaptureTargetContext(targetHwnd)
+    targetContext := CaptureTargetContext(targetHwnd)
+    _activeTargetContext := targetContext
+    if !targetHwnd {
+        _lastInputAcquisitionMs := A_TickCount - captureStart
+        return BuildSelectionCaptureResult(false, "", "missing_target", targetContext, captureStart)
+    }
 
-    return text
+    _activeWin := targetHwnd
+    if !IsCaptureTargetActive(targetHwnd) {
+        _lastInputAcquisitionMs := A_TickCount - captureStart
+        return BuildSelectionCaptureResult(false, "", "target_changed", targetContext, captureStart)
+    }
+
+    try processName := WinGetProcessName("ahk_id " targetHwnd)
+    catch {
+        _lastInputAcquisitionMs := A_TickCount - captureStart
+        return BuildSelectionCaptureResult(false, "", "missing_target", targetContext, captureStart)
+    }
+    strategy := GetSelectionStrategy(processName)
+    capture := CaptureSelectedText(targetHwnd, waitSeconds, strategy["copyCommand"], strategy["allowUnverifiedClipboardOwner"])
+    _lastInputAcquisitionMs := A_TickCount - captureStart
+    capture["targetContext"] := targetContext
+    capture["startedAt"] := captureStart
+    capture["elapsedMs"] := _lastInputAcquisitionMs
+    _activeTargetContext := targetContext
+
+    return capture
 }
 
 ; Return the copy and selection behavior for the active application.
 GetSelectionStrategy(processName) {
+    allowSelectAll := GetSetting("settings", "allow_select_all_fallback", false)
+    allowSelectAll := (allowSelectAll == true || StrLower(String(allowSelectAll)) == "true" || allowSelectAll == 1)
     if (StrLower(String(processName)) == "windowsterminal.exe")
-        return Map("preserveSelection", true, "copyCommand", "^+c", "allowSelectAllFallback", false, "allowBrokeredOwner", true)
-    return Map("preserveSelection", false, "copyCommand", "^c", "allowSelectAllFallback", true, "allowBrokeredOwner", false)
+        return Map("preserveSelection", true, "captureBeforeMenu", true, "copyCommand", "^+c", "allowSelectAllFallback", false, "allowUnverifiedClipboardOwner", true)
+    return Map("preserveSelection", false, "captureBeforeMenu", false, "copyCommand", "^c", "allowSelectAllFallback", allowSelectAll, "allowUnverifiedClipboardOwner", false)
 }
 
-;# Capture selected text without taking ownership of or restoring the clipboard
-CaptureSelectedText(waitSeconds := CLIPBOARD_WAIT_SHORT, copyCommand := "^c", allowBrokeredOwner := false) {
-    global _activeWin
+ShouldUseSelectAllFallback(strategy, capture) {
+    global MIN_TEXT_LENGTH
+    if !strategy["allowSelectAllFallback"]
+        return false
+    if !capture["ok"]
+        return capture["reason"] == "no_clipboard_update"
+    return StrLen(capture["text"]) < MIN_TEXT_LENGTH
+}
+
+; Capture one copy from a verified foreground target and read only a stable,
+; fresh clipboard value. Hooks keep sequence and target races deterministic in tests.
+CaptureSelectedText(targetHwnd, waitSeconds := CLIPBOARD_WAIT_SHORT, copyCommand := "^c", allowUnverifiedClipboardOwner := false, hooks := "") {
     global SLEEP_AFTER_CLIPBOARD
-    initialSequence := DllCall("GetClipboardSequenceNumber", "UInt")
     captureStart := A_TickCount
-    Send copyCommand
+    if !IsCaptureTargetActive(targetHwnd, hooks)
+        return BuildSelectionCaptureResult(false, "", "target_changed", CaptureTargetContext(targetHwnd), captureStart)
+
+    initialSequence := GetCaptureClipboardSequence(hooks)
+    try SendCaptureCopy(copyCommand, hooks)
+    catch
+        return BuildSelectionCaptureResult(false, "", "copy_failed", CaptureTargetContext(targetHwnd), captureStart)
+
     loop {
-        if (DllCall("GetClipboardSequenceNumber", "UInt") != initialSequence)
-            return ClipboardUpdateFromTarget(_activeWin, allowBrokeredOwner) ? A_Clipboard : ""
+        if !IsCaptureTargetActive(targetHwnd, hooks)
+            return BuildSelectionCaptureResult(false, "", "target_changed", CaptureTargetContext(targetHwnd), captureStart)
+
+        currentSequence := GetCaptureClipboardSequence(hooks)
+        if (currentSequence != initialSequence) {
+            if !IsCaptureTargetActive(targetHwnd, hooks)
+                return BuildSelectionCaptureResult(false, "", "target_changed", CaptureTargetContext(targetHwnd), captureStart)
+            if !IsCaptureClipboardOwnerAllowed(targetHwnd, allowUnverifiedClipboardOwner, hooks)
+                return BuildSelectionCaptureResult(false, "", "clipboard_owner_mismatch", CaptureTargetContext(targetHwnd), captureStart)
+
+            fresh := ReadStableClipboardText(initialSequence, hooks)
+            if !fresh["ok"]
+                return BuildSelectionCaptureResult(false, "", fresh["reason"], CaptureTargetContext(targetHwnd), captureStart)
+            if !IsCaptureTargetActive(targetHwnd, hooks)
+                return BuildSelectionCaptureResult(false, "", "target_changed", CaptureTargetContext(targetHwnd), captureStart)
+            return BuildSelectionCaptureResult(true, fresh["text"], "", CaptureTargetContext(targetHwnd), captureStart)
+        }
+
         if (A_TickCount - captureStart >= waitSeconds * 1000)
-            return ""
+            return BuildSelectionCaptureResult(false, "", "no_clipboard_update", CaptureTargetContext(targetHwnd), captureStart)
         Sleep SLEEP_AFTER_CLIPBOARD
     }
 }
 
+ReadStableClipboardText(initialSequence, hooks := "") {
+    loop 3 {
+        beforeRead := GetCaptureClipboardSequence(hooks)
+        if (beforeRead == initialSequence)
+            continue
+        try text := ReadCaptureClipboard(hooks)
+        catch
+            return Map("ok", false, "text", "", "reason", "clipboard_read_failed")
+        afterRead := GetCaptureClipboardSequence(hooks)
+        if (beforeRead == afterRead && afterRead != initialSequence)
+            return Map("ok", true, "text", text, "reason", "")
+    }
+    return Map("ok", false, "text", "", "reason", "clipboard_unstable")
+}
+
 ; A sequence change alone cannot identify its writer. Require the captured target
-; to remain foreground; accept a brokered owner only for Windows Terminal's copy action.
-ClipboardUpdateFromTarget(targetHwnd, allowBrokeredOwner := false) {
+; to remain foreground; accept an unverified owner only for Windows Terminal.
+ClipboardUpdateFromTarget(targetHwnd, allowUnverifiedClipboardOwner := false) {
     if !targetHwnd
         return false
     try {
@@ -186,14 +252,59 @@ ClipboardUpdateFromTarget(targetHwnd, allowBrokeredOwner := false) {
     catch
         return false
     if !ownerHwnd
-        return IsClipboardOwnerAllowed(0, targetPid, allowBrokeredOwner)
+        return IsClipboardOwnerAllowed(0, targetPid, allowUnverifiedClipboardOwner)
     ownerPid := 0
     DllCall("GetWindowThreadProcessId", "Ptr", ownerHwnd, "UInt*", &ownerPid, "UInt")
-    return IsClipboardOwnerAllowed(ownerPid, targetPid, allowBrokeredOwner)
+    return IsClipboardOwnerAllowed(ownerPid, targetPid, allowUnverifiedClipboardOwner)
 }
 
-IsClipboardOwnerAllowed(ownerPid, targetPid, allowBrokeredOwner := false) {
-    return targetPid && (allowBrokeredOwner || (ownerPid && ownerPid == targetPid))
+IsClipboardOwnerAllowed(ownerPid, targetPid, allowUnverifiedClipboardOwner := false) {
+    return targetPid && (allowUnverifiedClipboardOwner || (ownerPid && ownerPid == targetPid))
+}
+
+IsCaptureTargetActive(targetHwnd, hooks := "") {
+    if IsObject(hooks) && hooks.Has("isTargetActive")
+        return !!hooks["isTargetActive"].Call(targetHwnd)
+    if !targetHwnd
+        return false
+    try return WinExist("ahk_id " targetHwnd) && WinGetID("A") == targetHwnd
+    catch
+        return false
+}
+
+GetCaptureClipboardSequence(hooks := "") {
+    if IsObject(hooks) && hooks.Has("getSequence")
+        return hooks["getSequence"].Call()
+    return DllCall("GetClipboardSequenceNumber", "UInt")
+}
+
+SendCaptureCopy(copyCommand, hooks := "") {
+    if IsObject(hooks) && hooks.Has("sendCopy")
+        return hooks["sendCopy"].Call(copyCommand)
+    Send copyCommand
+}
+
+ReadCaptureClipboard(hooks := "") {
+    if IsObject(hooks) && hooks.Has("readClipboard")
+        return hooks["readClipboard"].Call()
+    return A_Clipboard
+}
+
+IsCaptureClipboardOwnerAllowed(targetHwnd, allowUnverifiedClipboardOwner, hooks := "") {
+    if IsObject(hooks) && hooks.Has("ownerAllowed")
+        return !!hooks["ownerAllowed"].Call(targetHwnd, allowUnverifiedClipboardOwner)
+    return ClipboardUpdateFromTarget(targetHwnd, allowUnverifiedClipboardOwner)
+}
+
+BuildSelectionCaptureResult(ok, text, reason, targetContext, startedAt) {
+    return Map(
+        "ok", !!ok,
+        "text", text,
+        "targetContext", targetContext,
+        "startedAt", startedAt,
+        "elapsedMs", A_TickCount - startedAt,
+        "reason", reason
+    )
 }
 
 RestoreClipboardIfOwned(snapshot, ownedSequence) {

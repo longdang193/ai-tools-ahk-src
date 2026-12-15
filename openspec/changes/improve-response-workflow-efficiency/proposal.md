@@ -9,7 +9,11 @@ The repository reviews are static. Safe target identity, reload behavior, clipbo
 ## What changes
 
 - Make popup responses readable, selectable, and copyable with response-window-scoped interaction.
-- Give input capture and paste output separate, short-lived clipboard ownership; reuse successfully captured input.
+- Separate input capture from paste-time clipboard restoration; reuse successfully captured input and restore only mutations the application can still attribute to itself.
+- Accept fresh, readable copied text without requiring exact clipboard-owner provenance; keep capture bounded and prevent failed capture from silently expanding to whole-document selection.
+- Disable generic whole-document fallback by default and retain it only as an explicit user opt-in.
+- Guard menu-triggered capture against overlapping requests and reloads, and capture before the menu only for strategies that need it.
+- Keep capture target, text, timing, and failure reason together through menu selection or cancellation; verify the real Windows Terminal flow separately from deterministic tests.
 - Isolate transport retry from parsing and display, and bound retry behavior by an end-to-end deadline.
 - Add request lifecycle ownership for asynchronous completion and cancellation after defining safe terminal cleanup.
 - Validate the original editing target before automatic paste and preserve recoverable output when the target is changed or cannot be verified.
@@ -24,7 +28,7 @@ The repository reviews are static. Safe target identity, reload behavior, clipbo
 
 ### New capabilities
 - `response-viewer`: focused, selectable and copyable read-only popup responses.
-- `clipboard-workflow`: safe input capture, clipboard restoration, and paste output lifecycle.
+- `clipboard-workflow`: bounded fresh input capture, non-destructive clipboard restoration, and paste output lifecycle.
 - `api-request-lifecycle`: bounded retries, response-processing isolation, asynchronous completion and cancellation.
 - `runtime-efficiency`: privacy-preserving measurements and evidence-led local overhead reductions.
 - `provider-compatibility`: correct, validated provider wire behavior without changing model selection or inference settings.
@@ -35,7 +39,7 @@ The repository reviews are static. Safe target identity, reload behavior, clipbo
 
 ## Impact
 
-Likely implementation owners are `lib/API.ahk`, `lib/Selection.ahk`, `lib/UI.ahk`, `lib/Config.ahk`, `AI-Tools.ahk`, `settings.ini.default`, `.github/workflows/`, release packaging, and `res/style.css`. Preserve provider routing, prompt formats, hotkeys, Review Before Send, output modes, existing model selection and inference settings, and the lightweight AutoHotkey/ActiveX architecture. Do not silently change existing user preferences or treat proposed model budgets, timeout values, or polling intervals as approved defaults.
+Likely implementation owners are `lib/API.ahk`, `lib/Selection.ahk`, `lib/Config.ahk`, `lib/UI.ahk`, `AI-Tools.ahk`, `settings.ini.default`, tests, `.github/workflows/`, release packaging, and `res/style.css`. Preserve provider routing, prompt formats, hotkeys, Review Before Send, output modes, existing model selection and inference settings, and the lightweight AutoHotkey/ActiveX architecture. Document the explicit whole-document fallback opt-in and its disabled default. Do not silently change other user preferences or treat proposed model budgets, timeout values, or polling intervals as approved defaults.
 
 ## Delivery order
 

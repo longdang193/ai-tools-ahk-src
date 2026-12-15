@@ -207,7 +207,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+        MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
         return
     }
 
@@ -226,7 +226,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+        MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
         return
     }
     apiKeyFieldName := provider == "gemini" ? "default_api_key_gemini" : "default_api_key"
@@ -235,7 +235,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: API key not configured.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+        MsgBox("Error: API key not configured.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
         return
     }
 
@@ -248,7 +248,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
                 _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
                 _requestMetrics["outcome"] := "configuration_error"
             }
-            MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+            MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
             return
         }
     }
@@ -422,15 +422,16 @@ CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRe
         try {
             HandleResponse(data, context["mode"], context["promptName"], context["input"], context["provider"], context)
         } catch as e {
-            MsgBox "Response processing failed: " e.Message, , MSGBOX_ERROR
+            MsgBox "Response processing failed: " e.Message, , GetMsgBoxErrorOption()
             FinalizeRequest("processing_error")
         }
     } else {
         if (errorMessage == "Request cancelled.") {
             ToolTip("Request cancelled.")
-            SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+            SetTimer(() => ToolTip(), -GetTooltipClearDelayMs())
+
         } else {
-            MsgBox "Error: " errorMessage, , MSGBOX_ERROR
+            MsgBox "Error: " errorMessage, , GetMsgBoxErrorOption()
         }
         FinalizeRequest(errorMessage == "Request cancelled." ? "cancelled" : "error")
     }
@@ -609,7 +610,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 if CopyResponseToClipboard(text)
                     NotifyOutputRouting("The original selection could not be verified. The response is on the clipboard for recovery.")
                 else {
-                    NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , MSGBOX_ERROR)
+                    NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , GetMsgBoxErrorOption())
                     if IsObject(_requestMetrics)
                         _requestMetrics["outcome"] := "target_recovery_error"
                 }
@@ -701,7 +702,7 @@ PasteResponseToTarget(text, targetHwnd, hooks := "", targetContext := "", policy
         if CopyResponseToClipboard(text, activeHooks)
             NotifyOutputRouting("The original selection could not be verified. The response is on the clipboard for recovery.", , "", activeHooks)
         else
-            NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , MSGBOX_ERROR, activeHooks)
+            NotifyOutputRouting("The original selection could not be verified, and copying the response failed.", , GetMsgBoxErrorOption(), activeHooks)
         return false
     }
     target := "ahk_id " targetHwnd
@@ -728,7 +729,7 @@ PasteResponseToTarget(text, targetHwnd, hooks := "", targetContext := "", policy
         if CopyResponseToClipboard(text, activeHooks)
             NotifyOutputRouting("The original selection changed or could not be verified. The response is on the clipboard for recovery.", , "", activeHooks)
         else
-            NotifyOutputRouting("The original selection changed or could not be verified, and copying the response failed.", , MSGBOX_ERROR, activeHooks)
+            NotifyOutputRouting("The original selection changed or could not be verified, and copying the response failed.", , GetMsgBoxErrorOption(), activeHooks)
         return false
     }
 
@@ -849,7 +850,63 @@ EscapeJsonControlChars(text) {
 }
 
 ;# Main prompt handler - orchestrates the entire flow
-PromptHandler(promptName, append := false, capturedInput := unset) {
+GetMsgBoxErrorOption() {
+    global MSGBOX_ERROR
+    return IsSet(MSGBOX_ERROR) ? MSGBOX_ERROR : 16
+}
+
+GetTooltipClearDelayMs() {
+    global TOOLTIP_CLEAR_DELAY
+    return IsSet(TOOLTIP_CLEAR_DELAY) ? TOOLTIP_CLEAR_DELAY : 2000
+}
+
+FormatCaptureFailureReason(reason) {
+    switch reason {
+        case "missing_target":
+            return "No active target window found"
+        case "target_changed":
+            return "Active target window changed during capture"
+        case "copy_failed":
+            return "Copy command failed"
+        case "clipboard_owner_mismatch":
+            return "Clipboard update came from a different window"
+        case "clipboard_read_failed":
+            return "Unable to read clipboard contents"
+        case "clipboard_unstable":
+            return "Clipboard changed repeatedly during read"
+        case "no_clipboard_update", "":
+            return "No text selected"
+        default:
+            return reason
+    }
+}
+
+ApplyCaptureContextToMetrics(capture, &requestTargetContext) {
+    global _requestMetrics, _activeWin
+    global _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
+    if !IsObject(capture)
+        return
+    if (capture.Has("elapsedMs"))
+        _requestMetrics["input_ms"] := capture["elapsedMs"]
+    if (capture.Has("startedAt") && capture["startedAt"])
+        _requestMetrics["totalStart"] := capture["startedAt"]
+    if (capture.Has("targetContext") && IsObject(capture["targetContext"])) {
+        requestTargetContext := capture["targetContext"]
+        if (requestTargetContext.Get("hwnd", 0))
+            _activeWin := requestTargetContext["hwnd"]
+    }
+    _lastInputAcquisitionMs := 0
+    _lastInputAcquisitionStart := 0
+    _activeTargetContext := ""
+}
+
+ConsumeCaptureResult(capture) {
+    if (!capture.Get("ok", false))
+        throw Error(FormatCaptureFailureReason(capture.Get("reason", "")))
+    return ValidateSelectedText(capture.Get("text", ""))
+}
+
+PromptHandler(promptName, append := false, capturedInput := unset, capturedTargetContext := unset) {
     global _running, _startTime, _activeWin, _activeRequestContext
     global _requestMetrics, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext, _waitCursorChanged
     ownsRequest := false
@@ -858,18 +915,33 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
 
         if (_running) {
             LogDebug("request_metrics outcome=overlap total_ms=0")
-            ToolTip("Request already in progress. Please wait for it to complete.")
-            SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+            ShowBusyTooltip()
+
             return
         }
 
         _running := true
         ownsRequest := true
-        actionStart := _lastInputAcquisitionStart ? _lastInputAcquisitionStart : A_TickCount
+        captureIsMap := IsSet(capturedInput) && IsObject(capturedInput)
+        captureStartedAt := (captureIsMap && capturedInput.Has("startedAt") && capturedInput["startedAt"]) ? capturedInput["startedAt"] : _lastInputAcquisitionStart
+        captureElapsedMs := (captureIsMap && capturedInput.Has("elapsedMs")) ? capturedInput["elapsedMs"] : _lastInputAcquisitionMs
+        actionStart := captureStartedAt ? captureStartedAt : A_TickCount
         _startTime := actionStart
-        _requestMetrics := Map("totalStart", actionStart, "input_ms", _lastInputAcquisitionMs, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
+        _requestMetrics := Map("totalStart", actionStart, "input_ms", captureElapsedMs, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
         _lastInputAcquisitionMs := 0
         _lastInputAcquisitionStart := 0
+
+        requestTargetContext := ""
+        if (IsSet(capturedTargetContext) && IsObject(capturedTargetContext)) {
+            requestTargetContext := capturedTargetContext
+        } else if (captureIsMap && capturedInput.Has("targetContext") && IsObject(capturedInput["targetContext"])) {
+            requestTargetContext := capturedInput["targetContext"]
+        } else if (IsObject(_activeTargetContext)) {
+            requestTargetContext := _activeTargetContext
+        }
+        _activeTargetContext := ""
+        if (IsObject(requestTargetContext) && requestTargetContext.Get("hwnd", 0))
+            _activeWin := requestTargetContext["hwnd"]
 
         prompt := GetSetting(promptName, "prompt")
         promptEnd := GetSetting(promptName, "prompt_end")
@@ -878,20 +950,28 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
         ; Validate required settings
         if (mode == "" or mode == "default_mode") {
             _requestMetrics["outcome"] := "validation_error"
-            MsgBox("Error: Mode not configured for prompt '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+            MsgBox("Error: Mode not configured for prompt '" promptName "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
             return
         }
         if (prompt == "" or prompt == "prompt") {
             _requestMetrics["outcome"] := "validation_error"
-            MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+            MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
             return
         }
 
         try {
-            input := IsSet(capturedInput) ? ValidateSelectedText(capturedInput) : GetTextFromClip()
-            _requestMetrics["input_ms"] := _lastInputAcquisitionMs
-            if (_lastInputAcquisitionStart)
-                _requestMetrics["totalStart"] := _lastInputAcquisitionStart
+            if (captureIsMap) {
+                input := ConsumeCaptureResult(capturedInput)
+            } else if (IsSet(capturedInput)) {
+                input := ValidateSelectedText(capturedInput)
+            } else {
+                freshCapture := CaptureExistingSelection()
+                ApplyCaptureContextToMetrics(freshCapture, &requestTargetContext)
+                input := IsObject(freshCapture) ? ConsumeCaptureResult(freshCapture) : ValidateSelectedText(freshCapture)
+            }
+
+
+
         } catch as e {
             _requestMetrics["outcome"] := "input_error"
             NotifyOutputRouting("Unable to capture input: " e.Message)
@@ -929,7 +1009,7 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
 
             if (prompt == "" or prompt == "prompt") {
                 _requestMetrics["outcome"] := "validation_error"
-                MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , MSGBOX_ERROR)
+                MsgBox("Error: Prompt text not configured for '" promptName "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
                 return
             }
 
@@ -940,7 +1020,7 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
         _waitCursorChanged := true
         SetSystemCursor(GetSetting("settings", "cursor_wait_file", "wait"))
 
-        CallAPI(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, _activeTargetContext)
+        CallAPI(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, requestTargetContext)
 
     } catch as err {
         if IsObject(_requestMetrics)

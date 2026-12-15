@@ -225,10 +225,9 @@ SyncApplicationHotkeys(candidateHotkeys) {
 }
 
 RunAutoPrompt(*) {
-    global _running, _captureActive
-    if (_running || _captureActive) {
-        ToolTip("Request already in progress. Please wait for it to complete.")
-        SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+    global _captureActive
+    if (IsRequestOrCaptureBusy()) {
+        ShowBusyTooltip()
         return
     }
     _captureActive := true
@@ -243,42 +242,39 @@ RunAutoPrompt(*) {
 }
 
 RunPopupMenuWithSelection(*) {
-    global _running, _captureActive, _popupMenuOpen, _pendingSelection, _pendingSelectionReady
-    if (_running || _captureActive) {
-        ToolTip("Request already in progress. Please wait for it to complete.")
-        SetTimer(() => ToolTip(), -TOOLTIP_CLEAR_DELAY)
+    global _captureActive, _popupMenuOpen, _pendingSelection, _pendingSelectionReady
+    if (IsRequestOrCaptureBusy()) {
+        ShowBusyTooltip()
         return
     }
     _captureActive := true
     try {
         _pendingSelection := SelectText()
         _pendingSelectionReady := true
+        _popupMenuOpen := true
     } finally {
         _captureActive := false
+        if (!_popupMenuOpen) {
+            ClearPendingCaptureContext()
+            SchedulePendingReloadIfIdle()
+        }
     }
-    _popupMenuOpen := true
+    if (!_popupMenuOpen)
+        return
     try {
         ShowPopupMenu()
     } finally {
         _popupMenuOpen := false
-        _pendingSelection := ""
-        _pendingSelectionReady := false
+        if (_pendingSelectionReady) {
+            ClearPendingCaptureContext()
+        } else {
+            _pendingSelection := ""
+            _pendingSelectionReady := false
+        }
         SchedulePendingReloadIfIdle()
     }
 }
 
 RunPopupMenu(*) {
-    global _popupMenuOpen, _pendingSelection, _pendingSelectionReady
-    targetHwnd := WinGetID("A")
-    _pendingSelection := CaptureExistingSelection(targetHwnd)
-    _pendingSelectionReady := true
-    _popupMenuOpen := true
-    try {
-        ShowPopupMenu()
-    } finally {
-        _popupMenuOpen := false
-        _pendingSelection := ""
-        _pendingSelectionReady := false
-        SchedulePendingReloadIfIdle()
-    }
+    ExecutePopupMenuHotkey()
 }

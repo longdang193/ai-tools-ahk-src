@@ -38,6 +38,16 @@ These requirements come from the static review of `e7e8a3292f7bee0394ffcc40efea0
 - [x] 4.6 Correct menu validation so malformed entries do not hide unrelated valid entries, accelerator collisions resolve deterministically or remain mouse-selectable, diagnostics are actionable, and review never silently changes prompt identity.
 - [x] 4.7 Make clipboard ownership detection conservative; treat sequence-number changes as interference evidence, not proof of ownership.
 - [x] 4.8 Capture the selected text before showing the menu, accept Windows Terminal brokered or ownerless copy updates while it remains foreground, and report capture failures visibly.
+- [x] 4.9 Add existing busy/capture guards around menu-triggered capture and verify overlap causes no copy while reload defers and the guard releases on every outcome.
+- [x] 4.10 Pass target context into the copy operation, verify target foreground before sending and before acceptance, and test that a target change prevents unintended copy or dispatch.
+- [x] 4.11 Keep pending input, target, acquisition timing, and failure reason in one small capture context; verify menu cancellation clears it and `PromptHandler()` records the actual capture duration.
+- [x] 4.12 Read clipboard text after fresh updates within the existing deadline, tolerate multiple publications without requiring distinct text, and verify the copy command is sent once.
+- [x] 4.13 Rename the Terminal owner exception to describe unverified ownership, verify it does not claim broker identity, and retain other application owner policy pending a demonstrated compatibility case.
+- [x] 4.14 Add `allow_select_all_fallback` defaulting to false; verify whole-document fallback only runs when opted in after eligible empty capture, never after target change or rejected capture.
+- [x] 4.15 Capture before the menu only for strategies that require it, use the existing short deadline, and verify other menus do not wait on clipboard capture; record menu-open latency separately.
+- [x] 4.16 Verify explicit process selection mappings override built-in strategy defaults while generic class, title, and line fallbacks preserve a Terminal selection.
+- [ ] 4.17 Perform and record a manual Windows Terminal menu-to-prompt integration check for selected text, `G`/`E` prompt shortcuts, one dispatch, and no whole-document fallback.
+- [x] 4.18 Verify clipboard copy/restoration boundaries and document that input capture may replace prior clipboard contents while stale snapshots never overwrite newer contents.
 
 ### Phase 2 — Provider, viewer, and automation
 
@@ -58,9 +68,11 @@ These requirements come from the static review of `e7e8a3292f7bee0394ffcc40efea0
 ## Acceptance
 
 - [ ] A response remains read-only and supports mouse selection, selected-text copy, select-all, Unicode, Markdown, scrolling, resizing, links, and Close; shortcuts do not affect unrelated windows.
-- [ ] Clipboard formats survive input capture; user clipboard changes during review/generation are not overwritten; popup interaction never mutates clipboard; paste behavior remains recoverable on target activation failure.
+- [x] Input capture requires fresh readable text; user clipboard changes are never overwritten by stale restoration; popup display/cleanup does not mutate clipboard; paste behavior remains recoverable on target activation failure. Input copy may replace prior clipboard contents.
 - [ ] Each successful generation produces one request; local parsing/rendering failures do not retry transport; retries and total duration are bounded; cancellation cannot trigger retries or stale completion effects.
 - [ ] Busy state, cursor, tooltip, timers, GUI-scoped bindings, and COM resources are released on every terminal path exactly once.
+- [x] Menu capture does not overlap an active request, does not block unrelated menus on clipboard timeouts, and releases pending capture context on cancellation.
+- [ ] Manual Windows Terminal selection reaches the chosen prompt once; deterministic GUI-control tests are not treated as proof of terminal integration.
 - [ ] OpenAI-compatible, Azure, Gemini, and configured 9Router behavior is checked where applicable; long input/output is not silently truncated.
 - [ ] Telemetry contains no sensitive text or credentials; any performance claim is supported by equivalent baseline and changed measurements.
 - [x] Automatic paste never targets a demonstrably changed document/selection; unverifiable targets follow a documented user-configurable policy and retain response recovery.

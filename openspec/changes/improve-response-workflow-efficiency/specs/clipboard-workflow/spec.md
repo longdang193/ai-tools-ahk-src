@@ -4,7 +4,7 @@
 
 ### Requirement: Reuse captured input
 
-The application MUST capture and validate automatically selected input once and reuse that text for prompt execution. It MUST perform fallback selection only when the initial capture is empty or invalid. Manual-selection workflows MUST continue to capture the user's existing selection.
+The application MUST capture and validate automatically selected input once and reuse that text for prompt execution. Whole-document fallback MUST be disabled by default and run only when explicitly enabled. A rejected capture or target change MUST NOT trigger broader selection. Manual-selection workflows MUST preserve the user's existing selection.
 
 #### Scenario: Automatic selection succeeds
 
@@ -16,6 +16,11 @@ The application MUST capture and validate automatically selected input once and 
 - **WHEN** the active process is Windows Terminal and the user invokes a prompt with text already selected
 - **THEN** the application captures the selection from the invoking window before showing the prompt menu, uses the terminal copy shortcut, and does not replace the selection
 
+#### Scenario: Explicit process mapping takes precedence
+
+- **WHEN** a user has configured a process-specific selection command for Windows Terminal
+- **THEN** that explicit command takes precedence over the built-in preservation behavior, while generic class, title, and line-selection fallbacks do not alter the selection
+
 #### Scenario: Input capture fails
 
 - **WHEN** selected text cannot be acquired or validated
@@ -23,12 +28,17 @@ The application MUST capture and validate automatically selected input once and 
 
 #### Scenario: Automatic selection needs fallback
 
-- **WHEN** the initial automatic capture is empty or invalid
+- **WHEN** the initial automatic capture produces no readable text and whole-document fallback is explicitly enabled
 - **THEN** the existing supported fallback selection is attempted and its result is validated
 
-### Requirement: Preserve clipboard ownership
+#### Scenario: Rejected capture does not broaden selection
 
-Clipboard mutations MUST use a short-lived transaction that preserves supported clipboard formats and restores prior contents only while the transaction still owns the clipboard. Input acquisition cleanup MUST finish before review interaction or API execution. Popup generation and cleanup MUST NOT restore an earlier clipboard snapshot over user changes.
+- **WHEN** a copy update is rejected because the target changed or capture evidence is insufficient
+- **THEN** the application does not send a broader selection command and does not submit input to the provider
+
+### Requirement: Keep clipboard restoration separate from input acceptance
+
+Clipboard input acceptance and clipboard restoration MUST be independent decisions. Copying selected input MAY replace existing clipboard contents. The application MUST restore an earlier snapshot only when it can attribute the current clipboard to its own short-lived mutation, and MUST NOT overwrite newer or uncertain clipboard contents.
 
 #### Scenario: User changes clipboard during generation
 
@@ -38,11 +48,11 @@ Clipboard mutations MUST use a short-lived transaction that preserves supported 
 #### Scenario: Review is cancelled
 
 - **WHEN** the user cancels review after input capture
-- **THEN** the input clipboard transaction is already complete and all owned temporary state is released
+- **THEN** cancellation does not restore an obsolete clipboard snapshot or overwrite newer clipboard contents
 
 ### Requirement: Isolate paste clipboard transaction
 
-Paste output MUST use a separate clipboard transaction whose snapshot is taken immediately before paste. If the target cannot be activated or pasted, the generated result MUST remain recoverable and the failure MUST be reported.
+Paste output MUST use a separate clipboard transaction with a full-format snapshot taken immediately before paste. The snapshot MUST be restored only while that transaction still owns the clipboard. If the target cannot be activated or pasted, the generated result MUST remain recoverable and the failure MUST be reported.
 
 #### Scenario: Paste target activation fails
 
@@ -77,16 +87,78 @@ For targets whose selection identity cannot be verified, the application MUST fo
 - **WHEN** selection identity cannot be established reliably
 - **THEN** the configured policy determines whether output is shown in a response window or copied for recovery, and automatic paste occurs only if that policy explicitly permits it
 
-### Requirement: Make clipboard ownership detection conservative
+### Requirement: Accept fresh clipboard text without exact provenance
 
-Sequence numbers MAY signal clipboard interference but MUST NOT alone establish authorship. Input capture MUST confirm that the target remains foreground. Windows Terminal MAY accept a broker-owned or ownerless update after its explicit copy shortcut. Clipboard handling MUST preserve supported formats and MUST NOT restore older contents over intervening changes.
+Automatic input capture MUST require a fresh readable clipboard update and verify the captured target before copying and before accepting text. Clipboard owner identity MAY inform acceptance; permission to accept an unverified owner MUST be scoped to a target strategy and MUST NOT be described as proof of broker identity. Unchanged pre-existing clipboard text MUST NOT be submitted as newly captured input.
 
-#### Scenario: External update occurs during capture
+#### Scenario: Terminal strategy permits an unverified owner
 
-- **WHEN** another process changes the clipboard during an input-capture transaction
-- **THEN** the application detects or conservatively assumes interference and does not overwrite that external content during restoration
+- **WHEN** the Windows Terminal copy command produces fresh readable text while the captured terminal remains foreground, but its clipboard owner differs from the terminal or is unavailable
+- **THEN** the application accepts the text under the Terminal strategy without claiming that the owner is a known broker
 
-#### Scenario: Windows Terminal brokers its copy update
+#### Scenario: Clipboard has not changed
 
-- **WHEN** the Windows Terminal copy shortcut changes the clipboard sequence while the captured terminal remains foreground, but the clipboard owner is a broker process or is unavailable
-- **THEN** the terminal selection is accepted; other applications still require clipboard ownership to match their target process
+- **WHEN** a copy command produces no fresh clipboard update
+- **THEN** the application rejects the pre-existing clipboard text and reports capture failure
+
+#### Scenario: Target changes during capture
+
+- **WHEN** the captured target changes before fresh text is accepted
+- **THEN** the application rejects the capture and does not submit the clipboard contents
+
+#### Scenario: Target changes before the copy command
+
+- **WHEN** the captured target is no longer foreground immediately before the copy command
+- **THEN** the application does not send the copy command to the newly foreground application
+
+### Requirement: Bound clipboard text acquisition
+
+After a fresh clipboard update, the application MUST allow bounded attempts to read usable text within the existing capture deadline. It MUST issue the copy command once per attempt, retry the read if the clipboard visibly changes during that read, and MUST NOT add a mandatory stabilization delay or retry the copy unconditionally.
+
+#### Scenario: Fresh clipboard text becomes readable
+
+- **WHEN** a fresh clipboard update is observed before readable text is available, and text becomes readable before the existing deadline
+- **THEN** the application accepts the readable text without sending another copy command or waiting beyond the deadline
+
+#### Scenario: Clipboard publishes multiple updates
+
+- **WHEN** a copy operation publishes multiple clipboard updates before readable text is available
+- **THEN** the application continues within the same deadline and accepts usable text without requiring exactly one sequence change or distinct text from the prior clipboard
+
+#### Scenario: Clipboard changes while text is being read
+
+- **WHEN** the clipboard changes between the start and end of a text read
+- **THEN** the application retries reading the current clipboard within the existing deadline instead of accepting potentially replaced text
+
+### Requirement: Limit capture before showing the prompt menu
+
+The prompt menu MUST NOT wait for clipboard capture unless the target's selection strategy requires capture before focus changes. Early capture MUST use the existing short clipboard deadline.
+
+#### Scenario: Target requires early capture
+
+- **WHEN** a target strategy requires preserving selection before the menu changes focus
+- **THEN** the application captures before showing the menu using the short clipboard deadline
+
+#### Scenario: Target does not require early capture
+
+- **WHEN** the target strategy does not require selection capture before the menu
+- **THEN** the menu appears without waiting for clipboard acquisition
+
+### Requirement: Guard menu-triggered capture
+
+Menu-triggered clipboard capture MUST use the existing request and capture guards. A busy invocation MUST NOT issue a copy command or alter pending capture state, and configuration reload MUST wait until active capture completes.
+
+#### Scenario: Menu invoked while busy
+
+- **WHEN** a prompt menu hotkey is invoked during an active request or another capture
+- **THEN** the application reports the busy state without starting another capture
+
+#### Scenario: Configuration reload during capture
+
+- **WHEN** configuration reload is requested during menu-triggered capture
+- **THEN** reload is deferred until capture ends and the capture guard is released on success or failure
+
+#### Scenario: Menu is cancelled
+
+- **WHEN** the user dismisses the prompt menu without choosing a prompt
+- **THEN** pending input, target context, and capture timing are discarded together

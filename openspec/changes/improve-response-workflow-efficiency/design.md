@@ -12,9 +12,9 @@ These are source observations, not proof of user-visible ActiveX behavior or mea
 
 Activate and focus the response viewer when displaying a popup. First rely on native MSHTML selection and accelerators. Add Ctrl+C/Ctrl+A handlers only if Windows validation shows native behavior is insufficient. Any fallback handlers must be scoped to the specific response viewer, copy selected plain text only, and be released when its GUI closes. Preserve read-only rendering, Markdown, Unicode, links, scrolling, resize, and Close behavior.
 
-### Clipboard ownership ends before user interaction
+### Clipboard capture and paste restoration have separate lifetimes
 
-Capture input once and carry validated text forward. Save a full clipboard snapshot only for a short operation that owns clipboard mutation. Restore only while that operation still owns the clipboard, and finish input restoration before review or network work. Paste mode uses a separate snapshot taken at paste time. Popup display and response cleanup must never restore an old clipboard over user copies. Keep compatibility delays only where Windows validation shows they are required.
+Capture input once and carry validated text forward. The copy command may replace the user's prior clipboard; input capture does not promise to restore that prior content. Paste mode uses a separate full-format snapshot taken immediately before the paste and restores it only while that transaction still owns the clipboard. Popup display and response cleanup must never restore an old clipboard over user copies. Keep compatibility delays only where Windows validation shows they are required.
 
 ### One request has one terminal owner
 
@@ -60,7 +60,7 @@ Capture a lightweight editing-target context (window, process, focused control w
 
 ### Input latency, clipboard, and wait indicator
 
-Measure selection/capture and paste stages before changing fixed waits. Preserve full-format clipboard restoration and conservative ownership checks; sequence numbers are interference evidence, not proof of which process wrote clipboard contents. Cache normalized selection mappings and avoid unnecessary metadata queries only where compatibility is preserved. Make global cursor replacement opt-in, retain explicitly configured cursor behavior, and restore only resources the application acquired.
+Measure selection/capture and paste stages before changing fixed waits. Keep clipboard restoration conservative and separate from capture acceptance: a user copy may replace current clipboard contents, and an older snapshot must never overwrite newer or uncertain contents. Treat sequence changes and owner identity as evidence, not proof of exact provenance. Cache normalized selection mappings and avoid unnecessary metadata queries only where compatibility is preserved. Make global cursor replacement opt-in, retain explicitly configured cursor behavior, and restore only resources the application acquired.
 
 ### Provider and transport boundaries
 
@@ -81,3 +81,27 @@ Attach timing/outcome data to the request context from action invocation, includ
 - Choose restart-based versus transactional reload after accounting for open response windows and unsaved review state.
 - Validate supported provider/proxy header and Gemini response-part contracts before changing wire behavior.
 - Establish baseline scenarios, sampling counts, and practical acceptance thresholds before claiming local performance improvement.
+
+### Clipboard capture reliability and minimality
+
+The Windows Terminal clipboard reviews cover revision `26a1299` and follow-up revision `14b94a2`. The latter fixes the reported Terminal shortcut/menu-selection path but has not been verified in a live Terminal session. Source inspection confirms the generic `Ctrl+A` fallback can still amplify rejected capture, the regular menu path lacks the existing busy/capture guard, the eager menu capture can wait for the full two-second deadline, target focus is checked after rather than before `Send`, and early-capture timing is overwritten in `PromptHandler()`. Intermediate clipboard publication remains an unverified runtime hypothesis.
+
+Decisions:
+
+- Keep `GetSelectionStrategy()` as the one strategy abstraction, with an explicit `captureBeforeMenu` decision. Early capture is enabled only for targets that require it (currently Windows Terminal); use `CLIPBOARD_WAIT_SHORT` for that pre-menu capture so other menu invocations do not wait on clipboard I/O.
+- Protect menu capture with the existing `_running` and `_captureActive` guards. Set and release `_captureActive` around capture using `try/finally`, so configuration reload defers and capture failures cannot strand the guard.
+- Capture the target before the copy command, verify it is still foreground immediately before `Send`, and recheck before accepting text. Pass target identity directly into the capture call rather than reading a mutable global to choose the target.
+- Name the Terminal owner exception as unverified-owner acceptance. A fresh copy plus unchanged target can permit an unknown owner for the Terminal strategy; this does not prove a broker, authorize clipboard restoration, or justify a process allowlist. Keep other strategies' existing owner policy until another compatibility failure is demonstrated.
+- If a fresh update is temporarily unreadable, continue reads only within the same deadline. Bracket each text read with sequence observations and retry that read if the clipboard changes during it. Tolerate multiple normal publications and repeated identical text; do not require one exact sequence increment, resend the copy command, or add a stabilization sleep.
+- Keep the capture context small and consume or discard it as one unit: text, target, elapsed time/start, and a concise failure reason. Preserve actual acquisition timing when passing pre-captured text into `PromptHandler()`; do not build a general capture state machine.
+- Disable generic whole-document fallback by default. Allow it only through the explicit `allow_select_all_fallback` setting, and never after target change or rejected/ambiguous capture. Preserve an explicit process-specific selection mapping as the user's override; generic class, title, and line fallbacks must not defeat Terminal's preserve-selection behavior.
+- Do not add a separate confirmation dialog, multiple capture policies, or eager capture for every application. Existing Review Before Send remains the user review path when enabled.
+- A copy operation may replace the user's prior clipboard. Do not claim unconditional clipboard preservation; only restore a snapshot for an owned mutation while ownership is still attributable.
+- Keep deterministic tests for strategy, simulated publication, guards, state cleanup, fallback, and metrics separate from a manual Windows Terminal end-to-end check. A GUI edit-control test is not evidence that the actual terminal shortcut or clipboard owner works.
+
+Risks and trade-offs:
+
+- Accepting fresh readable text without exact clipboard provenance can accept an interleaved clipboard update. Restrict acceptance to a recent explicit copy, a fresh update, and an unchanged target; document that Windows does not prove exact selection provenance.
+- Disabling whole-document fallback by default may require users who depend on it to enable the setting. Keep the setting explicit and verify its default in `settings.ini.default`.
+- Early capture can still delay the Windows Terminal menu up to the short deadline when copying fails. Measure menu-open time separately and avoid adding any post-copy stabilization wait.
+- Additional polling could add latency. Reuse the existing capture deadline and complete immediately when usable text is available.

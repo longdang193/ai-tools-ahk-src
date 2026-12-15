@@ -9,6 +9,8 @@ default_api_key=
 default_api_key_gemini=
 confirm_before_send=true
 unverified_target_policy=popup
+; Set true only if you want Ctrl+A when no selection can be captured.
+allow_select_all_fallback=false
 
 ;------------------------------------------------------------------------------
 ; Hotkeys  

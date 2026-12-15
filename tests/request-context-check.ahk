@@ -16,6 +16,7 @@ DEFAULT_TEMPERATURE := 0.7
 DEFAULT_TOP_P := 1.0
 WINDOW_ACTIVATION_TIMEOUT := 2
 CLIPBOARD_WAIT_LONG := 2
+CLIPBOARD_WAIT_SHORT := 1
 SLEEP_AFTER_CLIPBOARD := 50
 SLEEP_BEFORE_RESTORE := 50
 MIN_TEXT_LENGTH := 1
@@ -39,13 +40,13 @@ try {
     CheckEqual("Windows Terminal preserves the existing selection", terminalStrategy["preserveSelection"], true)
     CheckEqual("Windows Terminal uses its copy shortcut", terminalStrategy["copyCommand"], "^+c")
     CheckEqual("Windows Terminal avoids select-all fallback", terminalStrategy["allowSelectAllFallback"], false)
-    CheckEqual("Windows Terminal allows broker-owned copy", IsClipboardOwnerAllowed(200, 100, terminalStrategy["allowBrokeredOwner"]), true)
-    CheckEqual("Windows Terminal accepts ownerless host clipboard copy", IsClipboardOwnerAllowed(0, 100, terminalStrategy["allowBrokeredOwner"]), true)
+    CheckEqual("Windows Terminal allows an unverified clipboard owner", IsClipboardOwnerAllowed(200, 100, terminalStrategy["allowUnverifiedClipboardOwner"]), true)
+    CheckEqual("Windows Terminal accepts ownerless host clipboard copy", IsClipboardOwnerAllowed(0, 100, terminalStrategy["allowUnverifiedClipboardOwner"]), true)
     editorStrategy := GetSelectionStrategy("notepad.exe")
     CheckEqual("other apps keep regular selection behavior", editorStrategy["preserveSelection"], false)
     CheckEqual("other apps keep Ctrl+C", editorStrategy["copyCommand"], "^c")
-    CheckEqual("other apps reject foreign clipboard owners", IsClipboardOwnerAllowed(200, 100, editorStrategy["allowBrokeredOwner"]), false)
-    CheckEqual("other apps accept their own clipboard owner", IsClipboardOwnerAllowed(100, 100, editorStrategy["allowBrokeredOwner"]), true)
+    CheckEqual("other apps reject foreign clipboard owners", IsClipboardOwnerAllowed(200, 100, editorStrategy["allowUnverifiedClipboardOwner"]), false)
+    CheckEqual("other apps accept their own clipboard owner", IsClipboardOwnerAllowed(100, 100, editorStrategy["allowUnverifiedClipboardOwner"]), true)
 
     routingNotifications := []
     _outputRoutingHooks := Map("notify", RecordRoutingNotification)
@@ -110,7 +111,13 @@ try {
         targetEdit.Focus()
         targetEdit.Value := "selected terminal text"
         Send "^a"
-        CheckEqual("capture uses the window that opened the menu", CaptureExistingSelection(targetGui.Hwnd), "selected terminal text")
+        capturedSelection := CaptureExistingSelection(targetGui.Hwnd)
+        CheckEqual("capture uses the window that opened the menu", capturedSelection["text"], "selected terminal text")
+        CheckEqual("capture reports successful status", capturedSelection["ok"], true)
+        CheckEqual("capture includes start time", capturedSelection.Has("startedAt"), true)
+        CheckEqual("capture includes elapsed time", capturedSelection.Has("elapsedMs"), true)
+        CheckEqual("successful capture has no failure reason", capturedSelection["reason"], "")
+        CheckEqual("capture includes target context", capturedSelection["targetContext"]["hwnd"], targetGui.Hwnd)
         targetContext := CaptureTargetContext(targetGui.Hwnd)
         otherGui.Show("w240 h80")
         WinActivate("ahk_id " otherGui.Hwnd)
