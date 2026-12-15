@@ -196,7 +196,7 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 
 ;# Prepare and dispatch one asynchronous API request
 CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset) {
-    global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse
+    global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
     prepareStart := A_TickCount
     try {
         endpoint := GetSetting(mode, "endpoint")
@@ -299,6 +299,8 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
         "apiStart", A_TickCount
     )
     _activeRequestContext := context
+    _startTime := context["apiStart"]
+    ShowWaitTooltip()
     BeginRequestAttempt(context)
 }
 
@@ -934,7 +936,6 @@ PromptHandler(promptName, append := false, capturedInput := unset) {
                 apiInput .= "`n`nExtra context:`n" extraContext
         }
 
-        ShowWaitTooltip()
         _waitCursorChanged := true
         SetSystemCursor(GetSetting("settings", "cursor_wait_file", "wait"))
 

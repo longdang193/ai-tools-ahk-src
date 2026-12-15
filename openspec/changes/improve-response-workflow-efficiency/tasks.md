@@ -16,6 +16,7 @@
 - [ ] 2.3 Correct fallback cache semantics and optimize serialization/headers only after serializer and provider compatibility checks.
 - [ ] 2.4 Profile cold/warm ActiveX setup; reuse a viewer only if measured savings justify resource retention and window independence is preserved.
 - [ ] 2.5 Compare changed P50/P95, request counts, and failure behavior with the baseline; document results without claiming unmeasured gains.
+- [x] 2.6 Start the response wait indicator at API dispatch; preserve separate end-to-end request metrics.
 
 ## Phase 3 — Optional measurement-driven work
 

@@ -16,6 +16,11 @@ When diagnostics are enabled, the application MUST measure input acquisition, re
 - **WHEN** the user spends time reviewing a prompt
 - **THEN** review duration is distinguishable from processing and provider latency
 
+#### Scenario: Request wait indicator starts at API dispatch
+
+- **WHEN** selection capture or prompt-menu interaction finishes before the API request is sent
+- **THEN** the "Generating response" elapsed time starts at API dispatch and excludes earlier selection and menu time
+
 ### Requirement: Evidence-led efficiency changes
 
 Changes to model/output budgets, serialization, headers, configuration caching, stylesheet loading, or renderer lifetime MUST preserve supported providers and existing prompt behavior. Performance improvements MUST be claimed only when equivalent baseline and changed measurements support them.

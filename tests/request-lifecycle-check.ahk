@@ -33,6 +33,7 @@ HTTP_RESOLVE_TIMEOUT := 1000
 WINDOW_ACTIVATION_TIMEOUT := 1
 SLEEP_BEFORE_RESTORE := 100
 TOOLTIP_CLEAR_DELAY := 1000
+WAIT_TOOLTIP_UPDATE_INTERVAL := 500
 MSGBOX_ERROR := 16
 _activeWin := 12345
 _displayResponse := false
@@ -54,7 +55,10 @@ try {
     A_Clipboard := "__request_lifecycle_clipboard_sentinel__"
     _requestMetrics := Map("totalStart", A_TickCount, "input_ms", 0, "review_ms", 0, "prepare_ms", 0, "api_ms", 0, "parse_ms", 0, "render_ms", 0, "cleanup_ms", 0, "retries", 0, "outcome", "completed", "finished", false)
     _running := true
+    _startTime := A_TickCount - 3000000
     CallAPI("local_test_mode", "local_test_prompt", "safe test prompt: ", "safe test input plus API context", "", "original source", "reviewed source", Map("hwnd", 12345, "pid", 0, "class", "", "controlHwnd", 0))
+    if (A_TickCount - _startTime > 1000)
+        throw Error("response wait tooltip reused an old selection timestamp")
     if (_activeRequestContext["targetHwnd"] != 12345 || !_activeRequestContext["showPopup"] || _activeRequestContext["replaceSelected"] != "true")
         throw Error("request did not capture its target and output settings")
     if (_activeRequestContext["originalSource"] != "original source" || _activeRequestContext["outputSource"] != "reviewed source" || _activeRequestContext["apiInput"] != "safe test input plus API context")
