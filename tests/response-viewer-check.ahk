@@ -35,7 +35,7 @@ responseGui := ""
 responseGui2 := ""
 
 try {
-    responseGui := ShowResponseWindow("marker_alpha selectable_word`nmarker_omega")
+    responseGui := CreateResponseViewer("marker_alpha selectable_word`nmarker_omega")
     if !IsObject(responseGui)
         throw Error("Failed to create primary response viewer")
     if (GetActiveResponseViewerCount() != 1 || GetResponseHotkeyRefCount("^a") != 1 || GetResponseHotkeyRefCount("^c") != 1)
@@ -60,7 +60,7 @@ try {
     _viewerChecks["noSelection"] := A_Clipboard == "__response_viewer_clipboard_sentinel__"
 
     ; Multiple independent response windows
-    responseGui2 := ShowResponseWindow("second_window_marker")
+    responseGui2 := CreateResponseViewer("second_window_marker")
     if !IsObject(responseGui2)
         throw Error("Failed to create second independent response viewer")
     if (GetActiveResponseViewerCount() != 2 || GetResponseHotkeyRefCount("^a") != 2 || GetResponseHotkeyRefCount("^c") != 2)
@@ -74,6 +74,8 @@ try {
     responseGui := ""
     if (GetActiveResponseViewerCount() != 1 || GetResponseHotkeyRefCount("^a") != 1 || GetResponseHotkeyRefCount("^c") != 1)
         throw Error("Closing first viewer corrupted second viewer tracking")
+    if (GetPooledResponseViewerCount() != 1)
+        throw Error("Closed viewer was not returned to the reuse pool")
     _viewerChecks["multiWindow"] := secondOk
 
     ; Partial init failure while another viewer is active must leave existing viewer intact
@@ -90,10 +92,10 @@ try {
     ; Idempotent second close must not throw
     CloseResponseWindow(responseGui2)
     responseGui2 := ""
-    _viewerChecks["idempotentClose"] := (GetActiveResponseViewerCount() == 0 && GetResponseHotkeyRefCount("^a") == 0 && GetResponseHotkeyRefCount("^c") == 0)
+    _viewerChecks["idempotentClose"] := (GetActiveResponseViewerCount() == 0 && GetPooledResponseViewerCount() == 2 && GetResponseHotkeyRefCount("^a") == 0 && GetResponseHotkeyRefCount("^c") == 0)
 
     ; Partial initialization failures across every acquisition stage
-    for _, stage in ["gui", "activex", "navigate", "write", "before_hotkeys", "hotkey_a", "hotkey_c", "show"] {
+    for _, stage in ["gui", "activex", "prepare_document", "write", "before_hotkeys", "hotkey_a", "hotkey_c", "show"] {
         stageThrew := false
         try {
             CreateResponseViewer("fail at " stage, Map("failAt", stage))
@@ -104,18 +106,34 @@ try {
             throw Error("Expected failure at stage " stage)
         if (GetActiveResponseViewerCount() != 0 || GetResponseHotkeyRefCount("^a") != 0 || GetResponseHotkeyRefCount("^c") != 0)
             throw Error("Leaked viewer resources after partial failure at stage " stage)
+        if (GetPooledResponseViewerCount() != 2)
+            throw Error("Partial failure grew the pool beyond peak active viewers")
     }
     _viewerChecks["partialFailure"] := true
 
     ; Repeated open/close cycles must not accumulate registered viewers or hotkey refcounts
-    loop 5 {
+    userObjectsBeforeCycles := GetGuiResourceCount(1)
+    loop 30 {
         g := CreateResponseViewer("cycle " A_Index)
+        cycleText := g["IE"].Value.document.body.innerText
+        if !InStr(cycleText, "cycle " A_Index)
+            throw Error("Reused viewer did not render current response at cycle " A_Index)
+        if (InStr(cycleText, "marker_alpha") || InStr(cycleText, "second_window_marker"))
+            throw Error("Reused viewer retained a prior response after Close")
+        if (A_Index > 1 && InStr(cycleText, "cycle " (A_Index - 1)))
+            throw Error("Reused viewer retained prior response content at cycle " A_Index)
         if (GetActiveResponseViewerCount() != 1)
             throw Error("Expected 1 active viewer during cycle " A_Index)
         CloseResponseWindow(g)
         if (GetActiveResponseViewerCount() != 0 || GetResponseHotkeyRefCount("^a") != 0 || GetResponseHotkeyRefCount("^c") != 0)
             throw Error("Resources remained after closing cycle " A_Index)
+        if (GetPooledResponseViewerCount() != 2)
+            throw Error("Repeated close grew the viewer pool after warm-up")
     }
+    Sleep 100
+    userObjectsAfterCycles := GetGuiResourceCount(1)
+    if (userObjectsAfterCycles > userObjectsBeforeCycles)
+        throw Error("Closed ActiveX viewers leaked USER objects: before=" userObjectsBeforeCycles ", after=" userObjectsAfterCycles)
     _viewerChecks["repeatedCycles"] := true
 
     ; CSS cache and invalidation
@@ -149,6 +167,11 @@ try {
     A_Clipboard := clipboardSnapshot
 }
 
+if (GetActiveResponseViewerCount() != 0 || GetPooledResponseViewerCount() != 0) {
+    FileAppend("FAIL: application shutdown left active or pooled viewers`n", A_ScriptDir "\response-viewer-check.result")
+    ExitApp(1)
+}
+
 passed := true
 for _, ok in _viewerChecks
     passed := passed && ok
@@ -157,3 +180,8 @@ if (!passed)
 else if FileExist(A_ScriptDir "\response-viewer-check.result")
     FileDelete(A_ScriptDir "\response-viewer-check.result")
 ExitApp(passed ? 0 : 1)
+
+GetGuiResourceCount(resourceType) {
+    processHandle := DllCall("GetCurrentProcess", "Ptr")
+    return DllCall("GetGuiResources", "Ptr", processHandle, "UInt", resourceType, "UInt")
+}

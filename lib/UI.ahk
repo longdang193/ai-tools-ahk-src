@@ -5,6 +5,7 @@
 global _iMenu := ""
 global _displayResponse := false
 global _responseViewers := Map()
+global _responseViewerPool := []
 global _responseHotkeyRefCounts := Map("^a", 0, "^c", 0)
 global _responseCssCache := unset
 global _lastMenuOpenMetrics := ""
@@ -75,11 +76,14 @@ ReadPopupMenuConfigurationFromParsed(parsed) {
 
 ReadIniSectionField(sectionName, keyName, fallbackValue, parsed := "") {
     global SETTINGS_FILE
-    if (IsObject(parsed) && parsed["sections"].Has(StrLower(sectionName))) {
-        sec := parsed["sections"][StrLower(sectionName)]
-        keyLower := StrLower(keyName)
-        if (sec["entries"].Has(keyLower))
-            return String(sec["entries"][keyLower])
+    if (IsObject(parsed)) {
+        secLower := StrLower(sectionName)
+        if (parsed.Has("sections") && IsObject(parsed["sections"]) && parsed["sections"].Has(secLower)) {
+            sec := parsed["sections"][secLower]
+            keyLower := StrLower(keyName)
+            if (sec.Has("entries") && IsObject(sec["entries"]) && sec["entries"].Has(keyLower))
+                return String(sec["entries"][keyLower])
+        }
         return fallbackValue
     }
     return IniRead(SETTINGS_FILE, sectionName, keyName, fallbackValue)
@@ -769,11 +773,10 @@ MaybeInjectViewerInitFailure(hooks, stageName) {
         throw Error("Simulated response viewer failure at stage: " stageName)
 }
 
-CleanupResponseViewerRecord(viewer, *) {
-    global _responseViewers
-    if (!IsObject(viewer) || viewer.Get("closed", false))
+PoolResponseViewerRecord(viewer, *) {
+    global _responseViewers, _responseViewerPool
+    if (!IsObject(viewer) || viewer.Get("pooled", false) || viewer.Get("destroyed", false))
         return
-    viewer["closed"] := true
 
     hwnd := viewer.Get("hwnd", 0)
     if (hwnd && _responseViewers.Has(hwnd))
@@ -786,12 +789,46 @@ CleanupResponseViewerRecord(viewer, *) {
         viewer["hotkeys"] := []
     }
 
-    if (viewer.Has("events")) {
-        for _, ev in viewer["events"] {
-            try ev["obj"].OnEvent(ev["name"], ev["fn"], 0)
-        }
-        viewer["events"] := []
+    for _, ev in viewer.Get("events", []) {
+        try ev["obj"].OnEvent(ev["name"], ev["fn"], 0)
     }
+    viewer["events"] := []
+
+    browser := viewer.Get("browser", "")
+    if (IsObject(browser)) {
+        try browser.Stop()
+        try browser.document.body.innerHTML := ""
+    }
+    guiObj := viewer.Get("gui", "")
+    if (IsObject(guiObj)) {
+        ; MSHTML host destruction leaks a USER object; reuse closed hosts to keep resources at the active-viewer high-water mark.
+        try guiObj.Hide()
+        viewer["pooled"] := true
+        _responseViewerPool.Push(viewer)
+    } else {
+        DestroyResponseViewerRecord(viewer)
+    }
+}
+
+DestroyResponseViewerRecord(viewer) {
+    global _responseViewers
+    if (!IsObject(viewer) || viewer.Get("destroyed", false))
+        return
+    viewer["destroyed"] := true
+
+    hwnd := viewer.Get("hwnd", 0)
+    if (hwnd && _responseViewers.Has(hwnd))
+        _responseViewers.Delete(hwnd)
+
+    for _, key in viewer.Get("hotkeys", []) {
+        try UnregisterResponseHotkey(key)
+    }
+    viewer["hotkeys"] := []
+
+    for _, ev in viewer.Get("events", []) {
+        try ev["obj"].OnEvent(ev["name"], ev["fn"], 0)
+    }
+    viewer["events"] := []
 
     browser := viewer.Get("browser", "")
     if (IsObject(browser)) {
@@ -808,46 +845,82 @@ CleanupResponseViewerRecord(viewer, *) {
 }
 
 CreateResponseViewer(text, hooks := "") {
-    global _responseViewers, RESPONSE_WINDOW_WIDTH, RESPONSE_WINDOW_HEIGHT, RESPONSE_BUTTON_WIDTH, RESPONSE_BUTTON_OFFSET
-    viewer := Map(
+    global _responseViewers, _responseViewerPool, RESPONSE_WINDOW_WIDTH, RESPONSE_WINDOW_HEIGHT, RESPONSE_BUTTON_WIDTH, RESPONSE_BUTTON_OFFSET
+    viewer := _responseViewerPool.Length ? _responseViewerPool.Pop() : Map(
         "hwnd", 0,
         "gui", "",
         "browserControl", "",
         "browser", "",
+        "closeButton", "",
         "events", [],
         "hotkeys", [],
-        "closed", false
+        "documentInitialized", false,
+        "pooled", false,
+        "destroyed", false
     )
+    viewer["pooled"] := false
     try {
-        MyGui := Gui(, "Response")
-        viewer["gui"] := MyGui
-        viewer["hwnd"] := MyGui.Hwnd
-        MyGui.SetFont("s13")
-        MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+        MyGui := viewer["gui"]
+        isNewGui := !IsObject(MyGui)
+        if (isNewGui) {
+            MyGui := Gui(, "Response")
+            viewer["gui"] := MyGui
+            viewer["hwnd"] := MyGui.Hwnd
+            MyGui.SetFont("s13")
+            MyGui.Opt("+AlwaysOnTop +Owner +Resize")
+        }
         MaybeInjectViewerInitFailure(hooks, "gui")
 
-        browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
-        viewer["browserControl"] := browserControl
-        browser := browserControl.Value
+        browserControl := viewer["browserControl"]
+        if !IsObject(browserControl) {
+            browserControl := MyGui.Add("ActiveX", "xm w" RESPONSE_WINDOW_WIDTH " h" RESPONSE_WINDOW_HEIGHT " vIE", "Shell.Explorer")
+            viewer["browserControl"] := browserControl
+        }
+        browser := viewer.Get("browser", "")
+        if !IsObject(browser)
+            browser := browserControl.Value
         if !IsObject(browser)
             throw Error("Response browser control could not be initialized")
         viewer["browser"] := browser
         MaybeInjectViewerInitFailure(hooks, "activex")
 
-        browser.Navigate("about:blank")
-        MaybeInjectViewerInitFailure(hooks, "navigate")
-
         options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
         html := make_html(text, options, false)
-        browser.document.write(html)
-        try browser.document.close()
+
+        MaybeInjectViewerInitFailure(hooks, "prepare_document")
+        if (viewer["documentInitialized"]) {
+            ; Reuse the loaded document and keep its existing stylesheet. A
+            ; repeated Navigate is asynchronous and can erase newly written text.
+            bodyStart := InStr(html, "<body>")
+            bodyEnd := InStr(html, "</body>", false, bodyStart + StrLen("<body>"))
+            if (!bodyStart || !bodyEnd)
+                throw Error("Response HTML is missing its body")
+            bodyHtml := SubStr(html, bodyStart + StrLen("<body>"), bodyEnd - bodyStart - StrLen("<body>"))
+            browser.document.body.innerHTML := bodyHtml
+        } else {
+            browser.Navigate("about:blank")
+            navigationDeadline := A_TickCount + 5000
+            while (browser.Busy || browser.ReadyState != 4) {
+                if (A_TickCount >= navigationDeadline)
+                    throw Error("Response viewer document did not finish loading")
+                Sleep 10
+            }
+            browser.document.write(html)
+            try browser.document.close()
+            viewer["documentInitialized"] := true
+        }
         MaybeInjectViewerInitFailure(hooks, "write")
 
-        closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
-        closeHandler := CleanupResponseViewerRecord.Bind(viewer)
+        closeButton := viewer["closeButton"]
+        if !IsObject(closeButton) {
+            closeButton := MyGui.Add("Button", "Default w" RESPONSE_BUTTON_WIDTH, "Close")
+            viewer["closeButton"] := closeButton
+        }
+        closeHandler := PoolResponseViewerRecord.Bind(viewer)
         RegisterViewerEvent(viewer, closeButton, "Click", closeHandler)
         RegisterViewerEvent(viewer, MyGui, "Close", closeHandler)
         RegisterViewerEvent(viewer, MyGui, "Escape", closeHandler)
+        RegisterViewerEvent(viewer, MyGui, "Size", ResponseGui_Size)
 
         MaybeInjectViewerInitFailure(hooks, "before_hotkeys")
         RegisterResponseHotkey("^a", HandleResponseSelectAllHotkey)
@@ -865,10 +938,9 @@ CreateResponseViewer(text, hooks := "") {
         browserControl.Focus()
         MyGui.GetPos(&x, &y, &w, &h)
         closeButton.Move(w / 2 - RESPONSE_BUTTON_OFFSET,,,)
-        RegisterViewerEvent(viewer, MyGui, "Size", ResponseGui_Size)
         return MyGui
     } catch as e {
-        CleanupResponseViewerRecord(viewer)
+        PoolResponseViewerRecord(viewer)
         throw e
     }
 }
@@ -925,30 +997,43 @@ ReleaseResponseHotkeys(hwnd) {
 }
 
 CloseResponseWindow(gui) {
-    global _responseViewers
+    global _responseViewers, _responseViewerPool
     if !IsObject(gui)
         return
     hwnd := 0
     try hwnd := gui.Hwnd
     if (hwnd && _responseViewers.Has(hwnd)) {
-        CleanupResponseViewerRecord(_responseViewers[hwnd])
+        PoolResponseViewerRecord(_responseViewers[hwnd])
         return
+    }
+    for _, viewer in _responseViewerPool {
+        if (viewer.Get("hwnd", 0) == hwnd)
+            return
     }
     try gui.Destroy()
 }
 
 CloseAllResponseWindows() {
-    global _responseViewers
+    global _responseViewers, _responseViewerPool
     pending := []
     for _, viewer in _responseViewers
         pending.Push(viewer)
+    for _, viewer in _responseViewerPool
+        pending.Push(viewer)
+    _responseViewers := Map()
+    _responseViewerPool := []
     for _, viewer in pending
-        CleanupResponseViewerRecord(viewer)
+        DestroyResponseViewerRecord(viewer)
 }
 
 GetActiveResponseViewerCount() {
     global _responseViewers
     return _responseViewers.Count
+}
+
+GetPooledResponseViewerCount() {
+    global _responseViewerPool
+    return _responseViewerPool.Length
 }
 
 GetResponseHotkeyRefCount(key) {

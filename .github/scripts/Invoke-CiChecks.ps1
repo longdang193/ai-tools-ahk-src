@@ -172,6 +172,10 @@ function Run-DeterministicTest {
 }
 
 Run-DeterministicTest -Label "tests/runtime-checks.ahk" -ScriptPath (Join-Path $testsDir "runtime-checks.ahk")
+Run-DeterministicTest -Label "tests/markdown-output-safety-check.ahk" -ScriptPath (Join-Path $testsDir "markdown-output-safety-check.ahk")
+Write-Host "Running tests/first-run-setup-check.ps1"
+& (Join-Path $testsDir "first-run-setup-check.ps1")
+if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "First-run setup regression check failed." }
 Run-DeterministicTest -Label "tests/request-context-check.ahk" -ScriptPath (Join-Path $testsDir "request-context-check.ahk")
 Run-DeterministicTest -Label "tests/selection-workflow-check.ahk" -ScriptPath (Join-Path $testsDir "selection-workflow-check.ahk")
 Run-DeterministicTest -Label "tests/menu-request-timing-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "menu-request-timing-check.ahk")

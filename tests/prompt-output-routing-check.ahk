@@ -13,6 +13,7 @@ SETTINGS_FILE := A_Temp "\ai-tools-output-routing-" A_TickCount ".ini"
 DEBUG_LOG_FILE := A_Temp "\ai-tools-output-routing-" A_TickCount ".log"
 SERVER_SCRIPT := A_Temp "\ai-tools-output-routing-server-" A_TickCount ".js"
 SERVER_PORT_FILE := A_Temp "\ai-tools-output-routing-port-" A_TickCount ".txt"
+SERVER_COUNT_FILE := SERVER_PORT_FILE ".count"
 RESULT_FILE := A_ScriptDir "\prompt-output-routing-check.result"
 
 RESPONSE_WINDOW_WIDTH := 800
@@ -41,12 +42,12 @@ serverPid := 0
 clipboardSnapshot := ClipboardAll()
 
 CleanupFiles() {
-    global SETTINGS_FILE, DEBUG_LOG_FILE, SERVER_SCRIPT, SERVER_PORT_FILE, serverPid
+    global SETTINGS_FILE, DEBUG_LOG_FILE, SERVER_SCRIPT, SERVER_PORT_FILE, SERVER_COUNT_FILE, serverPid
     if (serverPid) {
         try ProcessClose(serverPid)
         serverPid := 0
     }
-    for _, path in [SETTINGS_FILE, DEBUG_LOG_FILE, SERVER_SCRIPT, SERVER_PORT_FILE] {
+    for _, path in [SETTINGS_FILE, DEBUG_LOG_FILE, SERVER_SCRIPT, SERVER_PORT_FILE, SERVER_COUNT_FILE] {
         if FileExist(path) {
             try FileDelete(path)
         }
@@ -178,11 +179,13 @@ try {
     _displayResponse := false
     _activeWin := 55552
     probe := ResetRoutingProbe(true, "browser.document.write failed")
+    requestsBeforeRenderFailure := GetMockRequestCount()
     A_Clipboard := "__routing_sentinel_5b__"
     if FileExist(DEBUG_LOG_FILE)
         FileDelete(DEBUG_LOG_FILE)
     StartTestRequest("local_test_mode", "prompt_explicit_append", "Prompt: ", "OriginalInput", "", probe)
     WaitForTestRequest()
+    CheckEqual("5b render failure does not retry transport", GetMockRequestCount() - requestsBeforeRenderFailure, 1)
     CheckEqual("5b never pastes on failure", probe["pasteCalls"].Length, 0)
     CheckEqual("5b copies complete combined response to clipboard", A_Clipboard, "OriginalInput::explicit append reply")
     CheckEqual("5b notifies clipboard recovery", HasMessage(probe["notifications"], "copied to the clipboard"), true)
@@ -202,11 +205,13 @@ try {
     _displayResponse := false
     _activeWin := 66662
     probe := ResetRoutingProbe(true, "viewer render failed", "throw")
+    requestsBeforeRenderFailure := GetMockRequestCount()
     A_Clipboard := "__routing_sentinel_6b__"
     if FileExist(DEBUG_LOG_FILE)
         FileDelete(DEBUG_LOG_FILE)
     StartTestRequest("local_test_mode", "prompt_explicit", "ExplicitPrompt: ", "SourceText", "", probe)
     WaitForTestRequest()
+    CheckEqual("6b render failure does not retry transport", GetMockRequestCount() - requestsBeforeRenderFailure, 1)
     CheckEqual("6b never pastes when clipboard throws", probe["pasteCalls"].Length, 0)
     CheckEqual("6b reports clipboard failure", HasMessage(probe["notifications"], "copying the response to the clipboard failed"), true)
     CheckEqual("6b logs popup_render_error outcome", InStr(FileRead(DEBUG_LOG_FILE), "outcome=popup_render_error") > 0, true)
@@ -243,12 +248,16 @@ try {
 ExitApp(0)
 
 StartMockHttpServer() {
-    global SERVER_SCRIPT, SERVER_PORT_FILE, serverPid
+    global SERVER_SCRIPT, SERVER_PORT_FILE, SERVER_COUNT_FILE, serverPid
     js := ""
     js .= "const fs = require('fs');`n"
     js .= "const http = require('http');`n"
     js .= "const portFile = process.argv[2];`n"
+    js .= "const countFile = portFile + '.count';`n"
+    js .= "let requestCount = 0;`n"
     js .= "const server = http.createServer((req, res) => {`n"
+    js .= "  requestCount++;`n"
+    js .= "  fs.writeFileSync(countFile, String(requestCount));`n"
     js .= "  let body = '';`n"
     js .= "  req.on('data', chunk => body += chunk);`n"
     js .= "  req.on('end', () => {`n"
@@ -268,6 +277,7 @@ StartMockHttpServer() {
     js .= "});`n"
     js .= "server.listen(0, '127.0.0.1', () => {`n"
     js .= "  fs.writeFileSync(portFile, String(server.address().port));`n"
+    js .= "  fs.writeFileSync(countFile, '0');`n"
     js .= "});`n"
     FileAppend(js, SERVER_SCRIPT, "UTF-8-RAW")
     Run('node "' SERVER_SCRIPT '" "' SERVER_PORT_FILE '"', , "Hide", &pid)
@@ -278,6 +288,11 @@ StartMockHttpServer() {
     if !FileExist(SERVER_PORT_FILE)
         throw Error("Mock HTTP server did not report a listening port")
     return Integer(Trim(FileRead(SERVER_PORT_FILE), " `t`r`n"))
+}
+
+GetMockRequestCount() {
+    global SERVER_COUNT_FILE
+    return Integer(Trim(FileRead(SERVER_COUNT_FILE), " `t`r`n"))
 }
 
 WriteBaseIni(port) {

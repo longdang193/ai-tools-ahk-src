@@ -27,9 +27,11 @@ Almost anywhere in Windows where you can enter text.
 
 To get started, first download and extract the [latest release](https://github.com/ecornell/ai-tools-ahk/releases) .zip file. If you already have [AutoHotkey](https://www.autohotkey.com) installed, simply run `AI-Tools.ahk`. If not, use the .exe version, which allows you to use the script without having AutoHotkey installed. The script doesn't install anything and is portable, so you can run it from any location. 
 
-When you run the script for the first time, it will create a new `settings.ini` file in the same directory. This file contains the script's settings, which you can edit to change the hotkeys or add your own prompts.
+On first launch, the setup wizard offers **OpenAI** and **Google Gemini**, asks for that provider's API key, and creates `settings.ini` with the matching provider selected. If setup cannot finish writing the file, launch the script again to retry. An existing `settings.ini` is left in place.
 
-Additionally, the script will prompt you to enter your API key. You can obtain an API key from:
+If you set up manually by copying `settings.ini.default` to `settings.ini`, its configured default provider is **9Router**. Edit `default_mode` and the matching API key setting to use another configured provider. The wizard choices and the template's manual setup default are separate configuration paths.
+
+For API keys, see:
 - **OpenAI**: [https://platform.openai.com/](https://platform.openai.com/)
 - **Google Gemini**: [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
 
@@ -110,8 +112,8 @@ To switch providers, edit the `default_mode` setting in `settings.ini`:
 
 ```ini
 [settings]
-default_mode = mode_chat_completion          ; OpenAI (default)
-; default_mode = mode_chat_completion_9router ; 9Router (OpenAI-compatible proxy)
+default_mode = mode_chat_completion_9router ; 9Router (template default)
+; default_mode = mode_chat_completion        ; OpenAI
 ; default_mode = mode_chat_completion_azure  ; Azure OpenAI
 ; default_mode = mode_gemini                 ; Google Gemini
 ```

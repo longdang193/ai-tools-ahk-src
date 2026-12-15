@@ -42,3 +42,23 @@ Authentication headers MUST match the selected provider and endpoint. Compatibil
 
 - **WHEN** transport builds authentication headers
 - **THEN** it sends the headers required by that provider or configured proxy without leaking credentials to unrelated endpoints
+
+### Requirement: Keep first-run provider setup consistent
+
+First-run provider choices, the default settings template, and setup documentation MUST describe compatible configuration paths. A failed first-run configuration write MUST remain distinguishable from a completed setup so the user can retry without overwriting a pre-existing settings file.
+
+#### Scenario: Provider is selected during first-run setup
+
+- **WHEN** the user chooses a provider in the first-run setup
+- **THEN** the resulting `default_mode` and credential field match that provider and the setup instructions describe the available choices
+
+#### Scenario: Settings are configured from the template
+
+- **WHEN** the user copies and edits `settings.ini.default` without using first-run setup
+- **THEN** the documentation identifies the template's actual default provider and explains how to select another configured provider
+
+#### Scenario: First-run configuration fails after template creation
+
+- **WHEN** setup creates a settings file but fails before writing the selected provider and required credential
+- **THEN** the next launch can safely resume or retry setup and does not treat the incomplete file as a completed configuration
+- **AND** an existing user-authored settings file is not deleted or replaced

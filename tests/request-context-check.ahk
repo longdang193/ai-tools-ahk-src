@@ -32,6 +32,7 @@ if FileExist(RESULT_FILE)
 try {
     ini := "[settings]`ndefault_mode=mode_openai`n"
     ini .= "[mode_openai]`nmodel=configured-openai`nmax_tokens=73`ntemperature=0.25`ntop_p=0.85`nfrequency_penalty=0.2`npresence_penalty=-0.3`nstop=END`n"
+    ini .= "[mode_9router]`nendpoint=http://127.0.0.1:20128/v1/chat/completions`nmodel=configured-9router`nmax_tokens=63`ntemperature=0.2`ntop_p=1`napi_key=local-proxy-key`n"
     ini .= "[mode_gemini]`nmodel=configured-gemini`nmax_tokens=91`ntemperature=0.4`ntop_p=0.9`nstop=STOP`nthinking_budget=8192`n"
     ini .= "[mode_unsupported]`nmodel=configured-openai`nbest_of=2`n"
     ini .= "[prompt_context]`nprompt=context prompt`nmode=mode_openai`nprompt_system=context system`nreplace_selected=false`nresponse_start=::`nresponse_end=!!`nresponse_type=popup`n"
@@ -111,6 +112,18 @@ try {
     CheckEqual("OpenAI stop sequence", openai["stop"], "END")
     CheckEqual("OpenAI system message", openai["messages"][1]["content"], "context system")
     CheckEqual("OpenAI prompt input", openai["messages"][2]["content"], "prompt:reviewed input tail")
+    routerEndpoint := GetSetting("mode_9router", "endpoint")
+    router := GetBody("mode_9router", "prompt_context", "prompt:", "proxy input", " tail")
+    CheckEqual("configured 9Router chat-completions route is OpenAI-compatible", DetectProvider(routerEndpoint), "openai")
+    CheckEqual("9Router configured model is preserved", router["model"], "configured-9router")
+    CheckEqual("9Router request uses chat-completions messages", router.Has("messages") && !router.Has("contents"), true)
+    CheckEqual("Azure endpoint selects its provider adapter", DetectProvider("https://example.openai.azure.com/openai/deployments/test/chat/completions"), "azure")
+
+    longInput := ""
+    Loop 12000
+        longInput .= "x"
+    longRequest := GetBody("mode_openai", "prompt_context", "", longInput, "")
+    CheckEqual("long input is preserved in the serialized request model", StrLen(longRequest["messages"][2]["content"]), 12000)
     CheckEqual("append output uses reviewed source only", FormatResponseOutput("answer", "false", "reviewed source", "::", "!!"), "reviewed source::answer!!")
     responseWithQuotes := "`n" Chr(34) "answer" Chr(34) "`n"
     CheckEqual("replace output preserves response cleanup", FormatResponseOutput(responseWithQuotes, "true", "unused"), "answer")
@@ -186,12 +199,17 @@ try {
         )
         CheckEqual("unverified target with default policy routes to popup", GetTargetDeliveryDecision(targetContext, "popup"), "popup")
         CheckEqual("unverified target with explicit policy routes to paste", GetTargetDeliveryDecision(targetContext, "paste"), "paste")
-        responseData := Jxon_dump(Map("choices", [Map("message", Map("content", "response marker long enough"))]))
+        longOutput := ""
+        loop 11985
+            longOutput .= "R"
+        longOutput .= "LONG_OUTPUT_END"
+        responseData := Jxon_dump(Map("choices", [Map("message", Map("content", longOutput), "finish_reason", "stop")]))
         HandleResponse(responseData, "test_mode", "test_prompt", "original source", "openai", requestContext)
         Sleep 150
         CheckEqual("paste policy does not notify clipboard recovery", routingNotifications.Length, 0)
         CheckEqual("paste policy does not divert output to clipboard", routingCopies.Length, 0)
-        CheckEqual("paste policy reaches delayed target check", ControlGetText("Edit1", "ahk_id " targetGui.Hwnd), "response marker long enough")
+        CheckEqual("paste policy reaches delayed target check", ControlGetText("Edit1", "ahk_id " targetGui.Hwnd), longOutput)
+        CheckEqual("long provider output is not truncated", StrLen(ControlGetText("Edit1", "ahk_id " targetGui.Hwnd)), 12000)
     } finally {
         _outputRoutingHooks := ""
         targetGui.Destroy()

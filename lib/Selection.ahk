@@ -15,37 +15,19 @@ global _lastInputAcquisitionStart := 0
 global _activeTargetContext := ""
 
 ;# Intelligent text selection with process/class/title mapping
-SelectText() {
-    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
-    selectionStart := A_TickCount
+SelectText(hooks := "") {
+    global _activeWin, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext, _debug
+    selectionStart := GetCaptureTickCount(hooks)
     _lastInputAcquisitionStart := selectionStart
-    _activeWin := WinGetID("A")
-    targetContext := CaptureTargetContext(_activeWin)
+    _activeWin := (IsObject(hooks) && hooks.Has("getActiveWindow")) ? hooks["getActiveWindow"].Call() : WinGetID("A")
+    targetContext := (IsObject(hooks) && hooks.Has("captureTargetContext")) ? hooks["captureTargetContext"].Call(_activeWin) : CaptureTargetContext(_activeWin)
     _activeTargetContext := targetContext
-    processSelection := Map()
-    classSelection := Map()
 
-    ; Read from INI sections: selection_process, selection_class, selection_title
-    iniProc := LoadSelectionMapping("selection_process")
-    for k, v in iniProc {
-        processSelection[StrLower(k)] := v
-    }
-    iniClass := LoadSelectionMapping("selection_class")
-    for k, v in iniClass {
-        classSelection[k] := v
-    }
-    iniTitle := LoadSelectionMapping("selection_title")
-    titleSelection := Map()
-    for k, v in iniTitle {
-        ; store search key lowercased for case-insensitive substring match
-        titleSelection[StrLower(k)] := v
-    }
-
-    activeProcess := WinGetProcessName("A")
+    ; Reuse normalized active selection mappings (process and title keys are pre-lowercased in Config)
+    processSelection := LoadSelectionMapping("selection_process")
+    activeProcess := GetSelectionProcessName(_activeWin, hooks)
     activeProcessLower := (activeProcess ? StrLower(activeProcess) : "")
     strategy := GetSelectionStrategy(activeProcess)
-    activeClass := WinGetClass("A")
-    activeTitle := WinGetTitle("A")
 
     selected := strategy["preserveSelection"]
     matchedBy := selected ? "process" : "none"    ; one of: process, class, title, fallback, none
@@ -57,18 +39,19 @@ SelectText() {
         matchedBy := "process"
         matchedKey := activeProcessLower
         matchedCmd := processSelection[activeProcessLower]
-        Send matchedCmd
+        SendSelectionKeys(matchedCmd, hooks)
         selected := true
     }
 
     ; Then try window-class based selection
     if (!selected) {
+        classSelection := LoadSelectionMapping("selection_class")
         for className, command in classSelection {
-            if (WinActive("ahk_class " . className)) {
+            if (IsSelectionClassActive(className, hooks)) {
                 matchedBy := "class"
                 matchedKey := className
                 matchedCmd := command
-                Send command
+                SendSelectionKeys(command, hooks)
                 selected := true
                 break
             }
@@ -76,17 +59,24 @@ SelectText() {
     }
 
     ; Next try title-based selection (case-insensitive substring match)
-    if (!selected && !MapIsEmpty(titleSelection)) {
-        activeTitleLower := (activeTitle ? StrLower(activeTitle) : "")
-        if (activeTitleLower != "") {
-            for searchKey, command in titleSelection {
-                if (InStr(activeTitleLower, StrLower(searchKey))) {
-                    matchedBy := "title"
-                    matchedKey := searchKey
-                    matchedCmd := command
-                    Send command
-                    selected := true
-                    break
+    activeTitle := ""
+    hasActiveTitle := false
+    if (!selected) {
+        titleSelection := LoadSelectionMapping("selection_title")
+        if (!MapIsEmpty(titleSelection)) {
+            activeTitle := GetSelectionWindowTitle(_activeWin, hooks)
+            hasActiveTitle := true
+            activeTitleLower := (activeTitle ? StrLower(activeTitle) : "")
+            if (activeTitleLower != "") {
+                for searchKey, command in titleSelection {
+                    if (InStr(activeTitleLower, searchKey)) {
+                        matchedBy := "title"
+                        matchedKey := searchKey
+                        matchedCmd := command
+                        SendSelectionKeys(command, hooks)
+                        selected := true
+                        break
+                    }
                 }
             }
         }
@@ -98,29 +88,58 @@ SelectText() {
         matchedBy := "fallback"
         matchedKey := "quick-line"
         matchedCmd := "{End}+{Home}"
-        Send "{End}"
-        Sleep 30
-        Send "+{Home}"
-        Sleep 30
+        SendSelectionKeys("{End}", hooks)
+        SleepCapturePoll(30, hooks)
+        SendSelectionKeys("+{Home}", hooks)
+        SleepCapturePoll(30, hooks)
     }
 
-    Sleep SLEEP_AFTER_SELECTION
-    capture := CaptureSelectedText(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], "", targetContext)
-    capture := CaptureWithSelectAllFallback(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy, capture, "", targetContext)
+    debugEnabled := ParseBooleanValue(_debug, false)
+
+    SleepCapturePoll(SLEEP_AFTER_SELECTION, hooks)
+    capture := CaptureSelectedText(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], hooks, targetContext)
+    capture := CaptureWithSelectAllFallback(_activeWin, CLIPBOARD_WAIT_SHORT, strategy["copyCommand"], strategy, capture, hooks, targetContext)
     text := capture.Get("text", "")
 
     ; Log the selection decision (which mapping was used and contextual info)
-    try {
-        LogDebug(Format("Selection decision -> process: {}, class: {}, title: {}, matchedBy: {}, matchedKey: {}, matchedCmd: {}, capture: {}, textLen: {}", activeProcess, activeClass, activeTitle, matchedBy, matchedKey, matchedCmd, capture.Get("reason", "ok"), StrLen(text)))
-    } catch {
-        ; ignore logging errors
+    if (debugEnabled) {
+        try {
+            activeClass := IsObject(targetContext) ? targetContext.Get("class", "") : ""
+            LogDebug(Format("Selection decision -> process: {}, class: {}, matchedBy: {}, matchedKey: {}, matchedCmd: {}, capture: {}, textLen: {}", activeProcess, activeClass, matchedBy, matchedKey, matchedCmd, capture.Get("reason", "ok"), StrLen(text)))
+        } catch {
+            ; ignore logging errors
+        }
     }
 
-    _lastInputAcquisitionMs := A_TickCount - selectionStart
+    _lastInputAcquisitionMs := GetCaptureTickCount(hooks) - selectionStart
     capture["targetContext"] := targetContext
     capture["startedAt"] := selectionStart
     capture["elapsedMs"] := _lastInputAcquisitionMs
     return capture
+}
+
+GetSelectionProcessName(targetHwnd, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("getProcessName"))
+        return hooks["getProcessName"].Call(targetHwnd)
+    return targetHwnd ? WinGetProcessName("ahk_id " targetHwnd) : WinGetProcessName("A")
+}
+
+GetSelectionWindowTitle(targetHwnd, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("getTitle"))
+        return hooks["getTitle"].Call(targetHwnd)
+    return targetHwnd ? WinGetTitle("ahk_id " targetHwnd) : WinGetTitle("A")
+}
+
+IsSelectionClassActive(className, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("isClassActive"))
+        return !!hooks["isClassActive"].Call(className)
+    return !!WinActive("ahk_class " . className)
+}
+
+SendSelectionKeys(keys, hooks := "") {
+    if (IsObject(hooks) && hooks.Has("sendKeys"))
+        return hooks["sendKeys"].Call(keys)
+    Send keys
 }
 
 ;# Get selected text from clipboard with validation

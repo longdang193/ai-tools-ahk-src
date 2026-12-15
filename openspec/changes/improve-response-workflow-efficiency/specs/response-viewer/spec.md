@@ -36,25 +36,50 @@ Selectable response behavior MUST preserve Markdown appearance, Unicode, meaning
 - **WHEN** a response containing headings, paragraphs, lists, code, links, or non-ASCII text is displayed
 - **THEN** its existing presentation and navigation remain usable and its content can be selected as text
 
-### Requirement: Release viewer resources on every path
+### Requirement: Release active viewer bindings
 
-The response viewer MUST track each acquired GUI, browser, event, and hotkey resource individually. Normal close and partial initialization failure MUST release every acquired resource exactly once. Reuse or pooling MUST NOT be introduced unless repeated-operation measurements justify retained resources; multiple independently open responses MUST remain supported by default.
+The response viewer MUST track each acquired GUI, browser, event, and hotkey resource individually. Normal close and partial initialization failure MUST release active hotkey bindings, callbacks, and viewer registry entries exactly once.
 
 #### Scenario: Viewer initialization fails partway through
 
 - **WHEN** creation fails after one or more viewer resources have been acquired
-- **THEN** all acquired resources are released and no viewer hotkey remains registered
+- **THEN** active callbacks and hotkeys are released and the partial host is either safely pooled for reuse or destroyed
+
+### Requirement: Bound measured ActiveX reuse
+
+A closed ActiveX host MAY remain hidden for reuse only when repeated-operation measurements show that destroying it leaks operating-system resources. Pooled content MUST be cleared, the pool MUST remain bounded by peak simultaneous viewers, application shutdown MUST destroy pooled hosts, and multiple independently open responses MUST remain supported.
 
 #### Scenario: Repeated viewers are opened and closed
 
 - **WHEN** response viewers are opened and closed repeatedly
-- **THEN** their callbacks, hotkeys, browser objects, and handles do not accumulate after close
+- **THEN** their callbacks and hotkeys do not remain active and operating-system resource counts do not grow per cycle; any retained pool remains bounded by peak simultaneous viewer count
 
-### Requirement: Treat generated response HTML as untrusted
+#### Scenario: A pooled viewer is reused
 
-Before changing the renderer, the application MUST verify how generated Markdown is converted to HTML, whether active content can execute, and whether external resources can load. Renderer changes MUST preserve safe display behavior and MUST NOT claim a confirmed vulnerability without evidence.
+- **WHEN** a new response is shown in a previously closed viewer
+- **THEN** the new response is rendered, the prior response is cleared, and other open response windows remain unchanged
 
-#### Scenario: Response contains active or external content
+### Requirement: Render generated Markdown safely
 
-- **WHEN** generated content includes markup that could execute or request external resources
-- **THEN** the renderer's behavior is covered by a documented security check and content does not gain capabilities beyond the accepted display policy
+The renderer MUST treat response content as untrusted, display raw HTML as text, escape generated attribute values, and limit Markdown links to HTTP(S), mailto, fragment, or relative destinations. Unsupported links MUST display as labels.
+
+#### Scenario: Response contains raw HTML or active URL schemes
+
+- **WHEN** generated content includes raw HTML, attribute-like Markdown URLs, or non-allowlisted schemes
+- **THEN** raw tags display as text and unsafe destinations do not become HTML attributes or resource requests
+- **AND** safe Markdown links remain usable
+
+#### Scenario: Response contains an HTTPS Markdown image
+
+- **WHEN** generated content includes an HTTPS image destination
+- **THEN** the image is rendered with escaped attributes and only validated numeric dimensions
+- **AND** no other external resource type is loaded by the Markdown renderer
+
+### Requirement: Limit Markdown image resources
+
+The renderer MUST load only HTTPS Markdown images and MUST accept only numeric width and height attributes.
+
+#### Scenario: Response contains an unsupported image destination
+
+- **WHEN** a Markdown image uses a non-HTTPS destination or invalid dimensions
+- **THEN** it displays as alt text or without the invalid dimensions

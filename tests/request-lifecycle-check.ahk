@@ -83,6 +83,10 @@ try {
     }
 
     logContents := FileRead(DEBUG_LOG_FILE)
+    for _, sensitiveMarker in ["local-test-key", "safe test prompt", "safe test input", "reviewed source"] {
+        if InStr(logContents, sensitiveMarker)
+            throw Error("request telemetry contains sensitive content")
+    }
     if (scenario == "retry") {
         if !InStr(logContents, "outcome=completed") || !InStr(logContents, "retries=1")
             throw Error("429 retry did not complete exactly once")

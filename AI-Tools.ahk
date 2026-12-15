@@ -124,20 +124,37 @@ if not (FileExist(SETTINGS_FILE)) {
     }
 
     try {
-        if not FileExist(SETTINGS_DEFAULT_FILE) {
-            MsgBox("Error: settings.ini.default not found. Please reinstall the script.", , MSGBOX_ERROR)
-            ExitApp
-        }
-        FileCopy(SETTINGS_DEFAULT_FILE, SETTINGS_FILE)
-
-        ; Write the API key to the appropriate field
-        IniWrite(api_key, SETTINGS_FILE, settingsSection, apiKeyField)
-
-        ; Set the default_mode based on provider selection
-        IniWrite(defaultMode, SETTINGS_FILE, "settings", "default_mode")
+        CreateFirstRunSettings(SETTINGS_FILE, SETTINGS_DEFAULT_FILE, api_key, defaultMode, apiKeyField)
     } catch as e {
         MsgBox("Error creating settings file: " e.Message, , MSGBOX_ERROR)
         ExitApp
+    }
+}
+
+CreateFirstRunSettings(settingsFile, templateFile, apiKey, defaultMode, apiKeyField, faultInjector := unset) {
+    if !FileExist(templateFile)
+        throw Error("settings.ini.default not found. Please reinstall the script.")
+
+    setupTempFile := settingsFile . ".setup.tmp"
+    try {
+        ; Build setup in a separate file so an interrupted write can be retried.
+        FileCopy(templateFile, setupTempFile, 1)
+        IniWrite(apiKey, setupTempFile, "settings", apiKeyField)
+        if IsSet(faultInjector)
+            faultInjector.Call("before_verify", setupTempFile, apiKeyField)
+
+        IniWrite(defaultMode, setupTempFile, "settings", "default_mode")
+        if (IniRead(setupTempFile, "settings", apiKeyField, "") != apiKey
+            or IniRead(setupTempFile, "settings", "default_mode", "") != defaultMode) {
+            throw Error("The selected provider settings could not be verified.")
+        }
+
+        ; FileMove without overwrite protects a settings file created by another process.
+        FileMove(setupTempFile, settingsFile)
+        return true
+    } finally {
+        if FileExist(setupTempFile)
+            FileDelete(setupTempFile)
     }
 }
 global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "")

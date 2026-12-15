@@ -200,6 +200,47 @@ try {
         FileDelete(reloadPath)
     SETTINGS_FILE := savedSettingsPath
 
+    ; Parsed snapshot isolation: ReadIniSectionField must not fall back to live SETTINGS_FILE when parsed omits a section
+    liveIsolationPath := A_Temp "\ai-tools-live-isolation-" A_TickCount ".ini"
+    candidateIsolationPath := A_Temp "\ai-tools-candidate-isolation-" A_TickCount ".ini"
+    try {
+        if FileExist(liveIsolationPath)
+            FileDelete(liveIsolationPath)
+        if FileExist(candidateIsolationPath)
+            FileDelete(candidateIsolationPath)
+
+        liveIni := "[prompt_live_only]`nprompt=Live prompt should not leak`nmenu_text=Live Menu Text`n"
+        liveIni .= "[prompt_shared]`nprompt=Live shared prompt`nmenu_text=Live Shared`n"
+        liveIni .= "[prompt_missing_key]`nprompt=Live missing key prompt`nmenu_text=Live Missing Key`n"
+        FileAppend(liveIni, liveIsolationPath, "UTF-8-RAW")
+
+        candidateIni := "[popup_menu]`nprompt_live_only`nprompt_shared`nprompt_missing_key`n"
+        candidateIni .= "[prompt_shared]`nprompt=Candidate shared prompt`nmenu_text=Candidate Shared`n"
+        candidateIni .= "[prompt_missing_key]`nmenu_text=Candidate Missing Prompt Key`n"
+        FileAppend(candidateIni, candidateIsolationPath, "UTF-8-RAW")
+
+        SETTINGS_FILE := liveIsolationPath
+        candidateParsed := ParseIniSnapshot(candidateIsolationPath)
+
+        CheckEqual("parsed missing section returns caller fallback instead of live SETTINGS_FILE", ReadIniSectionField("prompt_live_only", "prompt", "fallback_prompt", candidateParsed), "fallback_prompt")
+        CheckEqual("parsed missing section menu_text returns caller fallback", ReadIniSectionField("prompt_live_only", "menu_text", "fallback_menu", candidateParsed), "fallback_menu")
+        CheckEqual("parsed existing section returns candidate value", ReadIniSectionField("prompt_shared", "prompt", "fallback_prompt", candidateParsed), "Candidate shared prompt")
+        CheckEqual("parsed existing section missing key returns caller fallback", ReadIniSectionField("prompt_missing_key", "prompt", "fallback_missing", candidateParsed), "fallback_missing")
+        CheckEqual("omitted parsed preserves live IniRead", ReadIniSectionField("prompt_live_only", "prompt", "fallback_prompt"), "Live prompt should not leak")
+        CheckEqual("omitted parsed missing section returns caller fallback", ReadIniSectionField("prompt_absent_everywhere", "prompt", "fallback_absent"), "fallback_absent")
+
+        candidateMenuConfig := ReadPopupMenuConfigurationFromParsed(candidateParsed)
+        CheckEqual("candidate popup menu excludes section only present in live SETTINGS_FILE", candidateMenuConfig["entries"].Length, 1)
+        CheckEqual("candidate popup menu retains only candidate-defined prompt", candidateMenuConfig["entries"][1]["name"], "prompt_shared")
+        CheckEqual("candidate popup menu diagnoses missing section absent from snapshot", HasDiagnostic(candidateMenuConfig["diagnostics"], "prompt_live_only"), true)
+    } finally {
+        SETTINGS_FILE := savedSettingsPath
+        if FileExist(liveIsolationPath)
+            FileDelete(liveIsolationPath)
+        if FileExist(candidateIsolationPath)
+            FileDelete(candidateIsolationPath)
+    }
+
     defaultFile := A_ScriptDir "\..\settings.ini.default"
     defaultMenu := IniRead(defaultFile, "popup_menu")
     CheckEqual("default menu contains German group", InStr(defaultMenu, "group_german") > 0, true)

@@ -1,17 +1,31 @@
 #Requires AutoHotkey v2.0
 #Warn All, Off
+#Include ..\lib\_jxon.ahk
+#Include ..\lib\_Cursor.ahk
+#Include ..\lib\_MD2HTML.ahk
+#Include ..\lib\Utils.ahk
 #Include ..\lib\Config.ahk
+#Include ..\lib\API.ahk
 #Include ..\lib\Selection.ahk
+#Include ..\lib\UI.ahk
 
 CLIPBOARD_WAIT_SHORT := 0.1
 SLEEP_AFTER_CLIPBOARD := 1
+SLEEP_AFTER_SELECTION := 1
 MIN_TEXT_LENGTH := 1
 _settingsCache := Map()
 _configPinned := true
 _configSnapshot := Map("values", Map())
+testId := A_TickCount "-" DllCall("GetCurrentProcessId", "UInt")
+SETTINGS_FILE := A_ScriptDir "\selection-workflow-check-" testId ".ini"
+DEBUG_LOG_FILE := A_ScriptDir "\selection-workflow-check-" testId ".log"
 RESULT_FILE := A_ScriptDir "\selection-workflow-check.result"
 if FileExist(RESULT_FILE)
     FileDelete(RESULT_FILE)
+if FileExist(SETTINGS_FILE)
+    FileDelete(SETTINGS_FILE)
+if FileExist(DEBUG_LOG_FILE)
+    FileDelete(DEBUG_LOG_FILE)
 
 try {
     terminalStrategy := GetSelectionStrategy("WindowsTerminal.exe")
@@ -199,9 +213,100 @@ try {
     rejectedFallback := CaptureWithSelectAllFallback(testTargetHwnd, 0.1, "^c", editorStrategy, Map("ok", false, "text", "", "reason", "no_clipboard_update"), changedTargetHooks)
     CheckEqual("fallback revalidates target before Ctrl+A", rejectedFallback["reason"], "target_changed")
     CheckEqual("changed target receives no Ctrl+A", fallbackState["selectAllCount"], 0)
+
+    ; SelectText mapping reuse, priority, case behavior, and lazy metadata queries
+    ini := "[settings]`ndefault_mode=mode_test`ndebug=false`nallow_select_all_fallback=false`n"
+    ini .= "[mode_test]`nmodel=test-model`n"
+    ini .= "[selection_process]`nNoTePaD.eXe=^!p`n"
+    ini .= "[selection_class]`nCaseSensitiveClass=^!c`n"
+    ini .= "[selection_title]`nMiXeDTitle=^!t`n"
+    FileAppend(ini, SETTINGS_FILE, "UTF-8")
+    snapshot := BuildConfigSnapshot(SETTINGS_FILE, false)
+    ActivateConfigSnapshot(snapshot)
+
+    procMap1 := LoadSelectionMapping("selection_process")
+    procMap2 := LoadSelectionMapping("selection_process")
+    classMap := LoadSelectionMapping("selection_class")
+    titleMap := LoadSelectionMapping("selection_title")
+    CheckEqual("LoadSelectionMapping reuses cached process map object", procMap1 == procMap2, true)
+    CheckEqual("process mapping keys are normalized to lowercase", procMap1.Has("notepad.exe") && !procMap1.Has("NoTePaD.eXe"), true)
+    CheckEqual("class mapping keys preserve original case", classMap.Has("CaseSensitiveClass") && !classMap.Has("casesensitiveclass"), true)
+    CheckEqual("title mapping keys are normalized to lowercase", titleMap.Has("mixedtitle") && !titleMap.Has("MiXeDTitle"), true)
+
+    ; Process match wins over class/title and skips class/title/window-class metadata queries when debug=false
+    state := ResetSelectTextProbe("Notepad.exe", "CaseSensitiveClass", "MiXeDTitle window", "captured via process")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("process selection succeeds", capture["ok"], true)
+    CheckEqual("process selection captures expected text", capture["text"], "captured via process")
+    CheckEqual("process match is case-insensitive and beats class/title", JoinTestValues(state["sentKeys"], "|"), "^!p")
+    CheckEqual("process match skips class active checks", state["classChecks"].Length, 0)
+    CheckEqual("process match skips title query when debug=false", state["titleCalls"], 0)
+    CheckEqual("process match preserves targetContext class", capture["targetContext"]["class"], "CaseSensitiveClass")
+    CheckEqual("SelectText updates _activeWin", _activeWin, 1001)
+    CheckEqual("SelectText updates _activeTargetContext", _activeTargetContext == capture["targetContext"], true)
+    CheckEqual("SelectText records elapsedMs", capture["elapsedMs"] >= 0, true)
+
+    ; Class match preserves case sensitivity, beats title, and skips title query when debug=false
+    state := ResetSelectTextProbe("other.exe", "CaseSensitiveClass", "MiXeDTitle window", "captured via class", "CaseSensitiveClass")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("class match beats title", JoinTestValues(state["sentKeys"], "|"), "^!c")
+    CheckEqual("class check preserves exact configured key case", JoinTestValues(state["classChecks"], "|"), "CaseSensitiveClass")
+    CheckEqual("class match skips title query when debug=false", state["titleCalls"], 0)
+
+    ; Wrong-case class does not match; falls through to case-insensitive title substring match
+    state := ResetSelectTextProbe("other.exe", "casesensitiveclass", "Editing MIXEDTITLE doc", "captured via title", "")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("wrong-case class does not match", JoinTestValues(state["classChecks"], "|"), "CaseSensitiveClass")
+    CheckEqual("title match queries title once", state["titleCalls"], 1)
+    CheckEqual("title match is case-insensitive substring", JoinTestValues(state["sentKeys"], "|"), "^!t")
+
+    ; Empty process and empty title fall through cleanly to fallback
+    state := ResetSelectTextProbe("", "OtherClass", "", "captured via empty metadata fallback", "")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("empty process/title falls back to quick-line", JoinTestValues(state["sentKeys"], "|"), "{End}|+{Home}")
+    CheckEqual("empty title still queried once when title mapping is non-empty", state["titleCalls"], 1)
+
+    ; Empty title mapping skips WinGetTitle and falls back to {End}+{Home}
+    FileDelete(SETTINGS_FILE)
+    iniEmptyTitle := "[settings]`ndefault_mode=mode_test`ndebug=false`nallow_select_all_fallback=false`n"
+    iniEmptyTitle .= "[mode_test]`nmodel=test-model`n[selection_process]`n[selection_class]`n[selection_title]`n"
+    FileAppend(iniEmptyTitle, SETTINGS_FILE, "UTF-8")
+    ActivateConfigSnapshot(BuildConfigSnapshot(SETTINGS_FILE, false))
+    state := ResetSelectTextProbe("other.exe", "PlainClass", "Ignored Window Title", "captured via fallback", "")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("empty title mapping skips title query when debug=false", state["titleCalls"], 0)
+    CheckEqual("unmatched app uses quick-line fallback", JoinTestValues(state["sentKeys"], "|"), "{End}|+{Home}")
+
+    ; Windows Terminal preserves existing selection and uses Ctrl+Shift+C when not overridden
+    state := ResetSelectTextProbe("WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "PowerShell", "terminal selection", "")
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("Windows Terminal sends no selection keystrokes by default", state["sentKeys"].Length, 0)
+    CheckEqual("Windows Terminal copies with Ctrl+Shift+C", JoinTestValues(state["copyCommands"], "|"), "^+c")
+    CheckEqual("Windows Terminal skips title query when debug=false", state["titleCalls"], 0)
+
+    ; Explicit Windows Terminal process mapping still sends configured command while preserving copyCommand
+    FileDelete(SETTINGS_FILE)
+    iniWt := "[settings]`ndefault_mode=mode_test`ndebug=true`nallow_select_all_fallback=false`n"
+    iniWt .= "[mode_test]`nmodel=test-model`n[selection_process]`nWindowsTerminal.exe=^!w`n"
+    FileAppend(iniWt, SETTINGS_FILE, "UTF-8")
+    ActivateConfigSnapshot(BuildConfigSnapshot(SETTINGS_FILE, false))
+    state := ResetSelectTextProbe("WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "Debug Terminal Title", "explicit terminal text", "")
+    if FileExist(DEBUG_LOG_FILE)
+        FileDelete(DEBUG_LOG_FILE)
+    capture := SelectText(CreateSelectTextHooks(state))
+    CheckEqual("explicit Windows Terminal process mapping sends configured command", JoinTestValues(state["sentKeys"], "|"), "^!w")
+    CheckEqual("explicit Windows Terminal mapping keeps Ctrl+Shift+C copy", JoinTestValues(state["copyCommands"], "|"), "^+c")
+    CheckEqual("debug logging does not fetch a title when title matching is unused", state["titleCalls"], 0)
+    debugLog := FileRead(DEBUG_LOG_FILE)
+    CheckEqual("debug log excludes sensitive window title", InStr(debugLog, "Debug Terminal Title") = 0, true)
+    CheckEqual("debug log excludes selected text", InStr(debugLog, "explicit terminal text") = 0, true)
+    CheckEqual("debug log retains selection decision metadata", InStr(debugLog, "Selection decision -> process: WindowsTerminal.exe, class: CASCADIA_HOSTING_WINDOW_CLASS, matchedBy: process, matchedKey: windowsterminal.exe, matchedCmd: ^!w, capture: , textLen: 22") > 0, true)
 } catch as e {
+    CleanupSelectionTestFiles()
     FileAppend("FAIL: " e.Message " (line " e.Line ")`n" e.Stack "`n", RESULT_FILE)
     ExitApp(1)
+} finally {
+    CleanupSelectionTestFiles()
 }
 
 if FileExist(RESULT_FILE)
@@ -276,4 +381,55 @@ ReadAlwaysEmpty() {
     global emptyReadCount
     emptyReadCount += 1
     return ""
+}
+
+ResetSelectTextProbe(processName, className, titleText, clipboardText, activeClassForMatch := "") {
+    return Map(
+        "hwnd", 1001,
+        "process", processName,
+        "class", className,
+        "activeClass", activeClassForMatch,
+        "title", titleText,
+        "clipboardText", clipboardText,
+        "processCalls", 0,
+        "classChecks", [],
+        "titleCalls", 0,
+        "sentKeys", [],
+        "copyCommands", [],
+        "seqCalls", 0,
+        "tick", 0
+    )
+}
+
+CreateSelectTextHooks(state) {
+    return Map(
+        "getActiveWindow", (*) => state["hwnd"],
+        "captureTargetContext", (hwnd) => Map("hwnd", hwnd, "pid", 4242, "class", state["class"], "controlHwnd", 4243),
+        "getProcessName", (hwnd) => (state["processCalls"] += 1, state["process"]),
+        "isClassActive", (className) => (state["classChecks"].Push(className), state["activeClass"] == className),
+        "getTitle", (hwnd) => (state["titleCalls"] += 1, state["title"]),
+        "sendKeys", (keys) => state["sentKeys"].Push(keys),
+        "isTargetActive", (hwnd) => true,
+        "getSequence", (*) => ((state["seqCalls"] += 1) <= 1 ? 1 : 2),
+        "sendCopy", (cmd) => state["copyCommands"].Push(cmd),
+        "readClipboard", (*) => state["clipboardText"],
+        "ownerEvidence", (*) => true,
+        "getTickCount", (*) => state["tick"],
+        "sleep", (ms) => (state["tick"] += ms)
+    )
+}
+
+JoinTestValues(items, sep := ",") {
+    out := ""
+    for i, item in items
+        out .= (i == 1 ? "" : sep) item
+    return out
+}
+
+CleanupSelectionTestFiles() {
+    global SETTINGS_FILE, DEBUG_LOG_FILE
+    if FileExist(SETTINGS_FILE)
+        try FileDelete(SETTINGS_FILE)
+    if FileExist(DEBUG_LOG_FILE)
+        try FileDelete(DEBUG_LOG_FILE)
 }

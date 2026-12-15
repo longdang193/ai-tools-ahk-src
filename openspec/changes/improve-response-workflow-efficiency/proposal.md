@@ -18,6 +18,7 @@ The repository reviews are static. Safe target identity, reload behavior, clipbo
 - Add request lifecycle ownership for asynchronous completion and cancellation after defining safe terminal cleanup.
 - Validate the original editing target before automatic paste and preserve recoverable output when the target is changed or cannot be verified.
 - Load and normalize configuration consistently on startup/reload, and freeze behavior-affecting values for each active request.
+- Keep first-run provider selection, the default settings template, and setup documentation consistent; a failed first-run write must remain retryable without overwriting user-authored settings.
 - Keep original source text separate from API-only context and preserve the invoked prompt identity through review.
 - Measure pipeline stages before claiming performance gains; apply configuration, selection, polling, serialization, provider, and rendering changes only with compatibility evidence.
 - Make wait-cursor replacement opt-in while preserving explicit user choices; release any acquired resources on normal shutdown.
@@ -39,7 +40,7 @@ The repository reviews are static. Safe target identity, reload behavior, clipbo
 
 ## Impact
 
-Likely implementation owners are `lib/API.ahk`, `lib/Selection.ahk`, `lib/Config.ahk`, `lib/UI.ahk`, `AI-Tools.ahk`, `settings.ini.default`, tests, `.github/workflows/`, release packaging, and `res/style.css`. Preserve provider routing, prompt formats, hotkeys, Review Before Send, output modes, existing model selection and inference settings, and the lightweight AutoHotkey/ActiveX architecture. Document the explicit whole-document fallback opt-in and its disabled default. Do not silently change other user preferences or treat proposed model budgets, timeout values, or polling intervals as approved defaults.
+Likely implementation owners are `lib/API.ahk`, `lib/Selection.ahk`, `lib/Config.ahk`, `lib/UI.ahk`, `AI-Tools.ahk`, `settings.ini.default`, `README.md`, tests, `.github/workflows/`, release packaging, and `res/style.css`. Preserve provider routing, prompt formats, hotkeys, Review Before Send, output modes, existing model selection and inference settings, and the lightweight AutoHotkey/ActiveX architecture. Document the explicit whole-document fallback opt-in and its disabled default. Do not silently change other user preferences or treat proposed model budgets, timeout values, or polling intervals as approved defaults.
 
 ## Delivery order
 

@@ -91,6 +91,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
     body := ""
     toc := [], do_toc := false
     do_nav := false, nav_arr := []
+    lineBreakToken := Chr(1)
     ref := Map(), ref.CaseSense := false
     foot := Map(), ref.CaseSense := false
     
@@ -134,7 +135,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         If RegExMatch(line,ref_link_rgx) ; skip ref-style links and footnotes
             Continue
         
-        If RegExMatch(line,"^<nav")
+        If RegExMatch(line,"^<nav") && !RegExMatch(line,"^<nav\|")
             Continue
         
         If (final && line = "<toc>") {
@@ -143,12 +144,12 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         }
         
         While RegExMatch(line,"\\$") { ; concat lines ending in '\'
-            If !line_inc(line := SubStr(line,1,-1) '<br>')
+            If !line_inc(line := SubStr(line,1,-1) lineBreakToken)
                 Break
         }
         
         While (i < a.Length && RegExMatch(line,"\\$")) ; concatenate lines ending in `\` with next line
-            line := SubStr(line,1,-1) '<br>' strip_comment(a[++i])
+            line := SubStr(line,1,-1) lineBreakToken strip_comment(a[++i])
         
         If final && RegExMatch(line, "^<nav\|") && a.Has(i+1) && (a[i+1] = "") {
             do_nav := True
@@ -179,10 +180,10 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             _class := (depth <= 2 || n[3]="underline") ? "underline" : ""
             
             id := RegExReplace(RegExReplace(StrLower(title),"[\[\]\{\}\(\)\@\!]",""),"[ \.]","-")
-            opener := "<h" depth (id?' id="' id '" ':'') (_class?' class="' _class '"':'') '>'
+            opener := "<h" depth (id?' id="' attribute_escape(id) '" ':'') (_class?' class="' _class '"':'') '>'
             
             body .= (body?"`r`n":"") opener title
-                  . '<a href="#' id '"><span class="link">' link_ico '</span></a>'
+                  . '<a href="' attribute_escape("#" id) '"><span class="link">' link_ico '</span></a>'
                   . '</h' depth '>'
             
             toc.Push([depth, title, id])
@@ -195,14 +196,15 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         If next_line && line && RegExMatch(next_line,"^(\-+|=+)$") {
             depth := (SubStr(next_line,1,1) = "=") ? 1 : 2
             
+            title := inline_code(line)
             id := RegExReplace(RegExReplace(StrLower(line),"[\[\]\{\}\(\)\@\!<>\|]",""),"[ \.]","-")
-            opener := "<h" depth ' id="' id '" class="underline">'
+            opener := "<h" depth ' id="' attribute_escape(id) '" class="underline">'
                     
-            body .= (body?"`r`n":"") opener inline_code(line)
-                  . '<a href="#' id '"><span class="link">' link_ico '</span></a>'
+            body .= (body?"`r`n":"") opener title
+                  . '<a href="' attribute_escape("#" id) '"><span class="link">' link_ico '</span></a>'
                   . '</h' depth '>'
             
-            toc.Push([depth, line, id]), i++ ; increase line count to skip the ---- or ==== form next_line
+            toc.Push([depth, title, id]), i++ ; increase line count to skip the ---- or ==== form next_line
             Continue
         }
         
@@ -212,7 +214,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             While RegExMatch(line,"^\- \x5B([ xX])\x5D (.+)",&n) {
                 chk := (n[1]="x") ? 'checked=""' : ''
                 body .= '`r`n<li><input type="checkbox" id="check' chk_id '" disabled="" ' chk '>'
-                               . '<label for="check' chk_id '">  ' n[2] '</label></li>'
+                               . '<label for="check' chk_id '">  ' inline_code(n[2]) '</label></li>'
                 chk_id++
                 If !line_inc()
                     Break
@@ -224,7 +226,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         ; spoiler
         spoiler_text := ""
         If RegExMatch(line, "^<spoiler=([^>]+)>$", &match) {
-            disp_text := match[1]
+            disp_text := inline_code(match[1])
             If !line_inc()
                 Break
             
@@ -245,13 +247,13 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             
             If match[2] {
                 For i, style in StrSplit(match[2]," ","`t") {
-                    If (SubStr(style, -2) = "px")
+                    If RegExMatch(style,"^\d+(?:\.\d+)?px$")
                         hr_style .= (hr_style?" ":"") "border-top-width: " style ";"
-                    Else If RegExMatch(style, "(dotted|dashed|solid|double|groove|ridge|inset|outset|none|hidden)")
+                    Else If RegExMatch(style, "^(dotted|dashed|solid|double|groove|ridge|inset|outset|none|hidden)$")
                         hr_style .= (hr_style?" ":"") "border-top-style: " style ";"
-                    Else If InStr(style,"opacity")=1
+                    Else If RegExMatch(style,"^opacity:(?:0(?:\.\d+)?|1(?:\.0+)?)$")
                         hr_style .= (hr_style?" ":"") style ";"
-                    Else
+                    Else If RegExMatch(style,"^(?:#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|[a-zA-Z]{3,20})$")
                         hr_style .= (hr_style?" ":"") "border-top-color: " style ";"
                 }
                 
@@ -342,7 +344,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             
             txt := n[4]
             While RegExMatch(txt,"\\$") && (i < a.Length) ; append lines ending in '\'
-                txt := SubStr(txt,1,-1) '<br>' strip_comment(a[++i])
+                txt := SubStr(txt,1,-1) lineBreakToken strip_comment(a[++i])
             
             list.Push({itm:t, tag:tag, pre:pre, lead:lead, txt:txt, line:n[2] ' ' txt})
             
@@ -394,7 +396,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             toc_width := (w > toc_width) ? w : toc_width
             toc_height += options.font_size * 2
             
-            final_toc .= (final_toc?"`r`n":"") '<a href="#' item[3] '">'
+            final_toc .= (final_toc?"`r`n":"") '<a href="' attribute_escape("#" item[3]) '">'
                        . '<div class="toc-item">' (depth?rpt(indent,depth):"")
                        . "• " item[2] "</div></a>"
         }
@@ -410,14 +412,17 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         
         Loop nav_arr.Length {
             title := SubStr((txt := nav_arr[A_Index]), 1, (sep := InStr(txt, "=")) - 1)
+            navUrl := sep ? safe_markdown_url(SubStr(txt, sep+1)) : ""
+            if (!navUrl)
+                Continue
             
             ctl := temp.Add("Text",,title)
             ctl.GetPos(,,&w)
             toc_width := (w > toc_width) ? w : toc_width
             toc_height += options.font_size * 2
             
-            nav_str .= (final_toc?"`r`n":"") '<a href="' SubStr(txt, sep+1) '" target="_blank" rel="noopener noreferrer">'
-                       . '<div class="toc-item">' title '</div></a>'
+            nav_str .= (final_toc?"`r`n":"") '<a href="' attribute_escape(navUrl) '" target="_blank" rel="noopener noreferrer">'
+                       . '<div class="toc-item">' inline_code(title) '</div></a>'
         }
         
         (do_toc) ? nav_str .= "<hr>" : ""
@@ -514,7 +519,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
     AtoT(_a_) { ; for dumping the remaining text of a poorly formated list
         _txt_ := '<p>'
         For i, o in _a_
-            _txt_ .= ((i>1)?'<br>':'') o.line
+            _txt_ .= ((i>1)?'<br>':'') inline_code(o.line)
         return _txt_ '</p>'
     }
     
@@ -523,7 +528,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
     LT_spec(_in_) => IsInteger(t:=Trim(_in_,".)")) ? Integer(t) : t
     
     inline_code(_in) {
-        output := _in, check := ""
+        output := StrReplace(StrReplace(_in, "<", "&lt;"), ">", "&gt;"), check := ""
         
         While (check != output) { ; repeat until no changes are made
             check := output
@@ -550,41 +555,69 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
             
             ; image
             While RegExMatch(output, "!\x5B *([^\x5D]*) *\x5D\x28 *([^\x29]+) *\x29(?:\x28 *([^\x29]+) *\x29)?", &x) && !IsInCode() {
-                dims := (dm:=Trim(x[3],"()")) ? " " dm : ""
-                output := StrReplace(output, x[0], '<img src="' x[2] '"' dims ' alt="' x[1] '" title="' x[1] '">',,,1)
+                imageUrl := safe_markdown_url(x[2], true)
+                if (!imageUrl) {
+                    output := StrReplace(output, x[0], x[1],,,1)
+                    Continue
+                }
+                dims := safe_image_dimensions(x[3])
+                alt := attribute_escape(x[1])
+                output := StrReplace(output, x[0], '<img src="' attribute_escape(imageUrl) '"' dims ' alt="' alt '" title="' alt '">',,,1)
             }
             
             ; image reference-style
             While RegExMatch(output, "!\x5B *([^\x5D]*) *\x5D\x5B *([^\x5D]+) *\x5D(?:\x28 *([^\x29]+) *\x29)?", &x)
                && ref.Has(x[2]) ; ref link stored
                && !IsInCode() {
-                dims := x[3] ? " " x[3] : ""
-                output := StrReplace(output, x[0], '<img src="' ref[x[2]].link '"' dims ' alt="' x[1] '" title="' ref[x[2]].title '">',,,1)
+                imageUrl := safe_markdown_url(ref[x[2]].link, true)
+                if (!imageUrl) {
+                    output := StrReplace(output, x[0], x[1],,,1)
+                    Continue
+                }
+                dims := safe_image_dimensions(x[3])
+                alt := attribute_escape(x[1])
+                imageTitle := attribute_escape(ref[x[2]].title)
+                output := StrReplace(output, x[0], '<img src="' attribute_escape(imageUrl) '"' dims ' alt="' alt '" title="' imageTitle '">',,,1)
             }
             
             ; link / url
             While RegExMatch(output, "\x5B *([^\x5D]+) *\x5D\x28 *([^\x29]+) *\x29", &x) && !IsInCode() {
-                rel := RegExMatch(x[2],"^#[\w\-]+") ? "" : 'noopener noreferrer'
-                tgt := RegExMatch(x[2],"^#[\w\-]+") ? "" : '_blank'
-                output := StrReplace(output, x[0], '<a href="' x[2] '" target="" rel="noopener noreferrer">' x[1] "</a>",,,1)
+                linkUrl := safe_markdown_url(x[2])
+                if (!linkUrl) {
+                    output := StrReplace(output, x[0], x[1],,,1)
+                    Continue
+                }
+                rel := RegExMatch(linkUrl,"^#") ? "" : ' rel="noopener noreferrer"'
+                tgt := RegExMatch(linkUrl,"^#") ? "" : ' target="_blank"'
+                output := StrReplace(output, x[0], '<a href="' attribute_escape(linkUrl) '"' tgt rel '>' x[1] "</a>",,,1)
             }
             
             ; link / url reference-style 1
             While RegExMatch(output, "\x5B *([^\x5D]+) *\x5D\x5B *([^\x5D]+) *\x5D", &x)
                && ref.Has(x[2])
                && !IsInCode() {
-                ; rel := 
+                linkUrl := safe_markdown_url(ref[x[2]].link)
+                if (!linkUrl) {
+                    output := StrReplace(output, x[0], x[1],,,1)
+                    Continue
+                }
                 output := StrReplace(output, x[0]
-                        , '<a href="' ref[x[2]].link '" title="' ref[x[2]].title '" target="_blank" rel="noopener noreferrer">' x[1] "</a>",,,1)
+                        , '<a href="' attribute_escape(linkUrl) '" title="' attribute_escape(ref[x[2]].title) '" target="_blank" rel="noopener noreferrer">' x[1] "</a>",,,1)
             }
             
             ; link / url reference-style 2
             While RegExMatch(output, "\x5B *([^\x5D]+) *\x5D", &x)
                && ref.Has(x[1])
-               && !IsInCode()
+               && !IsInCode() {
+                linkUrl := safe_markdown_url(ref[x[1]].link)
+                if (!linkUrl) {
+                    output := StrReplace(output, x[0], ref[x[1]].title?inline_code(ref[x[1]].title):x[1],,,1)
+                    Continue
+                }
                 output := StrReplace(output, x[0]
-                        , '<a href="' ref[x[1]].link '" title="' ref[x[1]].title '" target="_blank" rel="noopener noreferrer">'
-                        . (ref[x[1]].title?ref[x[1]].title:x[1]) "</a>",,,1)
+                        , '<a href="' attribute_escape(linkUrl) '" title="' attribute_escape(ref[x[1]].title) '" target="_blank" rel="noopener noreferrer">'
+                        . (ref[x[1]].title?inline_code(ref[x[1]].title):x[1]) "</a>",,,1)
+            }
             
             ; strong + emphasis (bold + italics)
             While (RegExMatch(output, "(?<![\*\w])[\*]{3,3}([^\*]+)[\*]{3,3}", &x)
@@ -609,7 +642,7 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
                 output := StrReplace(output, x[0], "<del>" x[1] "</del>",,,1)
         }
         
-        return output
+        return StrReplace(output, lineBreakToken, "<br>")
         
         IsInCode() => ((st := x.Pos[0]-6) < 1) ? false : RegExMatch(output,"<code> *\Q" x[0] "\E",,st) ? true : false
     }
@@ -626,6 +659,33 @@ make_html(_in_text, options:="", github:=false, final:=true, md_type:="") {
         For i, v in ["&","<",">","\","*","_","-","=","~","``","[","]","(",")","!","{","}"]
             output := StrReplace(output,v,"&#" Ord(v) ";")
         return output
+    }
+
+    attribute_escape(value) {
+        value := StrReplace(value, "&", "&amp;")
+        value := StrReplace(value, Chr(34), "&quot;")
+        value := StrReplace(value, "<", "&lt;")
+        return StrReplace(value, ">", "&gt;")
+    }
+
+    safe_markdown_url(value, isImage:=false) {
+        value := Trim(value)
+        if RegExMatch(value, "[\x00-\x20\x7f\\]")
+            return ""
+        if isImage
+            return RegExMatch(value, "i)^https://[^/?#]+(?:[/?#].*)?$") ? value : ""
+        if RegExMatch(value, "i)^(?:https?://[^/?#]+(?:[/?#].*)?|mailto:[^\s]+)$")
+        || RegExMatch(value, "^#[\w\-]+$")
+        || (!InStr(value, ":") && !RegExMatch(value, "^[\\/]{1,2}"))
+            return value
+        return ""
+    }
+
+    safe_image_dimensions(value) {
+        value := Trim(value, "() `t")
+        if (value && RegExMatch(value, "i)^(?:width|height)=\d{1,4}(?:px|%)?(?:\s+(?:width|height)=\d{1,4}(?:px|%)?)*$"))
+            return " " value
+        return ""
     }
     
     rpt(x,y) => StrReplace(Format("{:-" y "}","")," ",x) ; string repeat ... x=str, y=iterations
