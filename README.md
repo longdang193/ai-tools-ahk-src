@@ -139,6 +139,17 @@ Per-prompt override (inside a `[prompt_*]` section):
 confirm_before_send=true
 ```
 
+Clipboard capture settings (in `[settings]`):
+
+```ini
+allow_unverified_clipboard_owner=false
+allow_select_all_fallback=false
+```
+
+With `allow_unverified_clipboard_owner=false` (the default), clipboard text whose owner cannot be verified against the invocation target is shown in Review Before Send before it can be submitted. Set it to `true` to allow fresh text with uncertain owner evidence to continue without this extra review.
+
+`allow_select_all_fallback` stays off by default. When enabled, Ctrl+A is used only if the copy produced no fresh clipboard update and the original target is still active; an update that arrives at the capture deadline prevents the fallback.
+
 
 ## Compatibility
 Tested on:

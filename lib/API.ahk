@@ -5,6 +5,7 @@
 global _running := false
 global _activeRequestContext := ""
 global _requestMetrics := ""
+global _apiDispatchHook := ""
 global _waitCursorChanged := false
 
 ;# Detect API provider based on endpoint URL
@@ -874,6 +875,8 @@ FormatCaptureFailureReason(reason) {
             return "Unable to read clipboard contents"
         case "clipboard_unstable":
             return "Clipboard changed repeatedly during read"
+        case "capture_timeout":
+            return "Clipboard text was not ready before the capture deadline"
         case "no_clipboard_update", "":
             return "No text selected"
         default:
@@ -909,6 +912,7 @@ ConsumeCaptureResult(capture) {
 PromptHandler(promptName, append := false, capturedInput := unset, capturedTargetContext := unset) {
     global _running, _startTime, _activeWin, _activeRequestContext
     global _requestMetrics, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext, _waitCursorChanged
+    global _apiDispatchHook
     ownsRequest := false
 
     try {
@@ -923,6 +927,7 @@ PromptHandler(promptName, append := false, capturedInput := unset, capturedTarge
         _running := true
         ownsRequest := true
         captureIsMap := IsSet(capturedInput) && IsObject(capturedInput)
+        captureEvidence := captureIsMap ? capturedInput : ""
         captureStartedAt := (captureIsMap && capturedInput.Has("startedAt") && capturedInput["startedAt"]) ? capturedInput["startedAt"] : _lastInputAcquisitionStart
         captureElapsedMs := (captureIsMap && capturedInput.Has("elapsedMs")) ? capturedInput["elapsedMs"] : _lastInputAcquisitionMs
         actionStart := captureStartedAt ? captureStartedAt : A_TickCount
@@ -966,6 +971,7 @@ PromptHandler(promptName, append := false, capturedInput := unset, capturedTarge
                 input := ValidateSelectedText(capturedInput)
             } else {
                 freshCapture := CaptureExistingSelection()
+                captureEvidence := freshCapture
                 ApplyCaptureContextToMetrics(freshCapture, &requestTargetContext)
                 input := IsObject(freshCapture) ? ConsumeCaptureResult(freshCapture) : ValidateSelectedText(freshCapture)
             }
@@ -984,15 +990,23 @@ PromptHandler(promptName, append := false, capturedInput := unset, capturedTarge
         ; Optional: confirm/review before send (global or per-prompt override)
         confirmSetting := GetSetting(promptName, "confirm_before_send", GetSetting("settings", "confirm_before_send", "false"))
         confirm := (confirmSetting == 1) || (Type(confirmSetting) == "String" && StrLower(confirmSetting) == "true")
+        allowUnverifiedOwner := GetSetting("settings", "allow_unverified_clipboard_owner", false)
+        allowUnverifiedOwner := (allowUnverifiedOwner == true || allowUnverifiedOwner == 1 || (Type(allowUnverifiedOwner) == "String" && StrLower(allowUnverifiedOwner) == "true"))
+        if (IsObject(captureEvidence) && ShouldReviewUnverifiedClipboardOwner(captureEvidence, allowUnverifiedOwner))
+            confirm := true
         if (confirm) {
             reviewStart := A_TickCount
-            draft := ShowReviewBeforeSend(promptName, input)
+            try draft := ShowReviewBeforeSend(promptName, input)
+            catch as e {
+                _requestMetrics["outcome"] := "review_unavailable"
+                NotifyOutputRouting("Unable to review captured input: " e.Message)
+                return
+            }
             _requestMetrics["review_ms"] := A_TickCount - reviewStart
             if (draft.Has("cancelled") && draft["cancelled"]) {
                 _requestMetrics["outcome"] := "cancelled"
                 ; Restore focus to prior window
-                if (_activeWin != "")
-                    WinActivate "ahk_id " _activeWin
+                RestoreTargetFocusIfAvailable(_activeWin)
                 return
             }
 
@@ -1020,7 +1034,10 @@ PromptHandler(promptName, append := false, capturedInput := unset, capturedTarge
         _waitCursorChanged := true
         SetSystemCursor(GetSetting("settings", "cursor_wait_file", "wait"))
 
-        CallAPI(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, requestTargetContext)
+        if (IsObject(_apiDispatchHook) && _apiDispatchHook.Has("callApi"))
+            _apiDispatchHook["callApi"].Call(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, requestTargetContext)
+        else
+            CallAPI(mode, promptName, prompt, apiInput, promptEnd, originalSource, outputSource, requestTargetContext)
 
     } catch as err {
         if IsObject(_requestMetrics)
@@ -1029,6 +1046,27 @@ PromptHandler(promptName, append := false, capturedInput := unset, capturedTarge
     } finally {
         if (ownsRequest && !IsObject(_activeRequestContext))
             FinalizeRequest(IsObject(_requestMetrics) ? _requestMetrics.Get("outcome", "aborted") : "aborted")
+    }
+}
+
+RestoreTargetFocusIfAvailable(targetHwnd, hooks := "") {
+    if !targetHwnd
+        return false
+    exists := false
+    try {
+        if (IsObject(hooks) && hooks.Has("windowExists"))
+            exists := !!hooks["windowExists"].Call(targetHwnd)
+        else
+            exists := !!WinExist("ahk_id " targetHwnd)
+        if !exists
+            return false
+        if (IsObject(hooks) && hooks.Has("activateWindow"))
+            hooks["activateWindow"].Call(targetHwnd)
+        else
+            WinActivate("ahk_id " targetHwnd)
+        return true
+    } catch {
+        return false
     }
 }
 

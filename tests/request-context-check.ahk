@@ -20,8 +20,10 @@ CLIPBOARD_WAIT_SHORT := 1
 SLEEP_AFTER_CLIPBOARD := 50
 SLEEP_BEFORE_RESTORE := 50
 MIN_TEXT_LENGTH := 1
+MAX_TEXT_LENGTH := 16000
 routingNotifications := []
 routingCopies := []
+apiDispatchCalls := 0
 if FileExist(SETTINGS_FILE)
     FileDelete(SETTINGS_FILE)
 if FileExist(RESULT_FILE)
@@ -40,13 +42,11 @@ try {
     CheckEqual("Windows Terminal preserves the existing selection", terminalStrategy["preserveSelection"], true)
     CheckEqual("Windows Terminal uses its copy shortcut", terminalStrategy["copyCommand"], "^+c")
     CheckEqual("Windows Terminal avoids select-all fallback", terminalStrategy["allowSelectAllFallback"], false)
-    CheckEqual("Windows Terminal allows an unverified clipboard owner", IsClipboardOwnerAllowed(200, 100, terminalStrategy["allowUnverifiedClipboardOwner"]), true)
-    CheckEqual("Windows Terminal accepts ownerless host clipboard copy", IsClipboardOwnerAllowed(0, 100, terminalStrategy["allowUnverifiedClipboardOwner"]), true)
+    CheckEqual("Windows Terminal strategy has no owner acceptance override", terminalStrategy.Has("allowUnverifiedClipboardOwner"), false)
     editorStrategy := GetSelectionStrategy("notepad.exe")
     CheckEqual("other apps keep regular selection behavior", editorStrategy["preserveSelection"], false)
     CheckEqual("other apps keep Ctrl+C", editorStrategy["copyCommand"], "^c")
-    CheckEqual("other apps reject foreign clipboard owners", IsClipboardOwnerAllowed(200, 100, editorStrategy["allowUnverifiedClipboardOwner"]), false)
-    CheckEqual("other apps accept their own clipboard owner", IsClipboardOwnerAllowed(100, 100, editorStrategy["allowUnverifiedClipboardOwner"]), true)
+    CheckEqual("other app strategy has no owner acceptance override", editorStrategy.Has("allowUnverifiedClipboardOwner"), false)
 
     routingNotifications := []
     _outputRoutingHooks := Map("notify", RecordRoutingNotification)
@@ -56,6 +56,50 @@ try {
     CheckEqual("input acquisition error explains the failure", routingNotifications[1], "Unable to capture input: No text selected")
     CheckEqual("input acquisition failure releases the request guard", _running, false)
     _outputRoutingHooks := ""
+
+    uncertainCapture := Map("ok", true, "text", "review this input", "ownerVerified", false, "targetContext", Map("hwnd", 0), "startedAt", A_TickCount, "elapsedMs", 0, "reason", "")
+    reviewState := Map("calls", 0, "text", "")
+    _apiDispatchHook := Map("callApi", RecordApiDispatch)
+    _reviewHooks := Map("showReview", (promptName, text) => RecordReviewAndCancel(reviewState, text))
+    PromptHandler("prompt_context", false, uncertainCapture)
+    CheckEqual("uncertain owner forces review when ordinary confirmation is off", reviewState["calls"], 1)
+    CheckEqual("review receives captured text", reviewState["text"], "review this input")
+    CheckEqual("declined owner review prevents API dispatch", apiDispatchCalls, 0)
+    CheckEqual("declined review releases request guard", _running, false)
+    _reviewHooks := Map("showReview", (*) => ThrowReviewUnavailable())
+    routingNotifications := []
+    _outputRoutingHooks := Map("notify", RecordRoutingNotification)
+    PromptHandler("prompt_context", false, uncertainCapture)
+    CheckEqual("unavailable owner review prevents API dispatch", apiDispatchCalls, 0)
+    CheckEqual("unavailable owner review reports recoverable outcome", routingNotifications.Length, 1)
+
+    _settingsCache["settings.allow_unverified_clipboard_owner"] := "true"
+    _reviewHooks := Map("showReview", (promptName, text) => (reviewState["calls"] += 1, Map("cancelled", true)))
+    PromptHandler("prompt_context", false, uncertainCapture)
+    CheckEqual("explicit owner setting skips the forced review", reviewState["calls"], 1)
+    CheckEqual("explicit owner setting proceeds to API dispatch", apiDispatchCalls, 1)
+
+    _settingsCache["settings.allow_unverified_clipboard_owner"] := "false"
+    _reviewHooks := Map("showReview", (promptName, text) => Map(
+        "cancelled", false,
+        "promptName", promptName,
+        "templateText", "reviewed template",
+        "selectedText", text,
+        "extraContext", ""
+    ))
+    PromptHandler("prompt_context", false, uncertainCapture)
+    CheckEqual("confirmed owner review proceeds to API dispatch", apiDispatchCalls, 2)
+    _apiDispatchHook := ""
+    _reviewHooks := ""
+    _outputRoutingHooks := ""
+
+    focusCalls := 0
+    focusHooks := Map("windowExists", (*) => true, "activateWindow", (hwnd) => (focusCalls += 1))
+    CheckEqual("focus restore ignores a missing HWND", RestoreTargetFocusIfAvailable(0, focusHooks), false)
+    CheckEqual("missing HWND is not activated", focusCalls, 0)
+    deadWindowHooks := Map("windowExists", (*) => false, "activateWindow", (hwnd) => (focusCalls += 1))
+    CheckEqual("focus restore ignores a dead HWND", RestoreTargetFocusIfAvailable(1234, deadWindowHooks), false)
+    CheckEqual("dead HWND is not activated", focusCalls, 0)
 
     openai := GetBody("mode_openai", "prompt_context", "prompt:", "reviewed input", " tail")
     CheckEqual("OpenAI configured model", openai["model"], "configured-openai")
@@ -184,6 +228,21 @@ CheckThrows(name, callback, fragment) {
 RecordRoutingNotification(message, title, options) {
     global routingNotifications
     routingNotifications.Push(message)
+}
+
+RecordReviewAndCancel(state, text) {
+    state["calls"] += 1
+    state["text"] := text
+    return Map("cancelled", true)
+}
+
+ThrowReviewUnavailable() {
+    throw Error("Review Before Send is unavailable")
+}
+
+RecordApiDispatch(args*) {
+    global apiDispatchCalls
+    apiDispatchCalls += 1
 }
 
 RecordRoutingCopy(text) {

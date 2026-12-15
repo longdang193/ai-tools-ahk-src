@@ -99,21 +99,46 @@ try {
     ; Verify ordinary dispatch behavior when prompt is chosen without pre-capture
     if FileExist(DEBUG_LOG_FILE)
         FileDelete(DEBUG_LOG_FILE)
+    deferredState := Map("captureCalls", 0, "targetHwnd", 0)
     ordinaryMenuDispatchHooks := Map(
         "getTargetWindow", (*) => 11112,
         "getProcessName", (hwnd) => "notepad.exe",
-        "captureSelection", (hwnd, waitSec) => (ordinaryState["captureCalls"] += 1, Map("ok", true, "text", "unexpected")),
+        "captureSelection", (hwnd, waitSec) => RecordDeferredCapture(deferredState, hwnd),
         "showMenu", (*) => DispatchPromptMenuSelection("prompt_plain")
     )
     routingNotifications := []
     _outputRoutingHooks := Map("notify", (msg, t := "", o := "") => routingNotifications.Push(msg))
-    ; No active window selection in test -> PromptHandler triggers its normal capture path and fails cleanly on empty/missing target
     ExecutePopupMenuHotkey(ordinaryMenuDispatchHooks)
-    CheckEqual("ordinary dispatch did not pre-capture before menu", ordinaryState["captureCalls"], 0)
+    CheckEqual("deferred capture occurs only after prompt choice", deferredState["captureCalls"], 1)
+    CheckEqual("deferred capture uses invocation target", deferredState["targetHwnd"], 11112)
     CheckEqual("ordinary dispatch reached PromptHandler input path", routingNotifications.Length, 1)
+    CheckEqual("deferred target change blocks request dispatch", InStr(FileRead(DEBUG_LOG_FILE), "request_metrics outcome=input_error") > 0, true)
+    CheckEqual("deferred capture clears target context after menu", _pendingTargetHwnd, 0)
     ordinaryDispatchLog := FileRead(DEBUG_LOG_FILE)
     CheckEqual("ordinary dispatch records menu_open_metrics separately from request_metrics", InStr(ordinaryDispatchLog, "menu_open_metrics") > 0 && InStr(ordinaryDispatchLog, "request_metrics") > 0, true)
     CheckEqual("ordinary dispatch menu_open_ms remains separate from request input_ms", ExtractLineMetric(ordinaryDispatchLog, "menu_open_metrics", "menu_open_ms") < 50, true)
+    _outputRoutingHooks := ""
+
+    ; A zero invocation HWND is pending state, not permission to reacquire the foreground.
+    missingTargetState := Map("captureSelectionCalls", 0, "captureExistingCalls", 0, "apiCalls", 0)
+    _captureExistingSelectionHook := Map("captureExistingSelection", (targetHwnd, waitSec, targetContext) => RecordUnexpectedExistingCapture(missingTargetState, targetHwnd))
+    _apiDispatchHook := Map("callApi", (*) => (missingTargetState["apiCalls"] += 1))
+    routingNotifications := []
+    _outputRoutingHooks := Map("notify", (msg, t := "", o := "") => routingNotifications.Push(msg))
+    missingTargetHooks := Map(
+        "getTargetWindow", (*) => 0,
+        "getProcessName", (hwnd) => "",
+        "captureSelection", (hwnd, waitSec) => (missingTargetState["captureSelectionCalls"] += 1, Map("ok", true, "text", "wrong target")),
+        "showMenu", (*) => DispatchPromptMenuSelection("prompt_plain")
+    )
+    ExecutePopupMenuHotkey(missingTargetHooks)
+    CheckEqual("zero invocation target never calls deferred capture hook", missingTargetState["captureSelectionCalls"], 0)
+    CheckEqual("zero invocation target never falls through to CaptureExistingSelection", missingTargetState["captureExistingCalls"], 0)
+    CheckEqual("zero invocation target never dispatches API request", missingTargetState["apiCalls"], 0)
+    CheckEqual("zero invocation target reports missing target", InStr(routingNotifications[routingNotifications.Length], "No active target window found") > 0, true)
+    CheckEqual("zero invocation sentinel is cleared after menu", _pendingInvocationActive, false)
+    _captureExistingSelectionHook := ""
+    _apiDispatchHook := ""
     _outputRoutingHooks := ""
 
     ; 2. Windows Terminal captures before menu with _captureActive guard, defers reload, and preserves timing & targetContext
@@ -316,6 +341,17 @@ VerifyOrdinaryOpenMenu(state) {
     CheckEqual("ordinary menu has 0 capture calls", state["captureCalls"], 0)
 }
 
+RecordDeferredCapture(state, hwnd) {
+    state["captureCalls"] += 1
+    state["targetHwnd"] := hwnd
+    return Map("ok", false, "text", "", "targetContext", Map("hwnd", hwnd), "reason", "target_changed")
+}
+
+RecordUnexpectedExistingCapture(state, hwnd) {
+    state["captureExistingCalls"] += 1
+    return Map("ok", false, "text", "", "targetContext", Map("hwnd", hwnd), "reason", "missing_target")
+}
+
 RunSimulatedTerminalCapture(hwnd, waitSec, targetCtx, state) {
     global _captureActive
     state["menuCaptureCalls"] += 1
@@ -327,6 +363,7 @@ RunSimulatedTerminalCapture(hwnd, waitSec, targetCtx, state) {
     return Map(
         "ok", true,
         "text", "terminal selected text",
+        "ownerVerified", true,
         "targetContext", targetCtx,
         "startedAt", A_TickCount - 120,
         "elapsedMs", 47,

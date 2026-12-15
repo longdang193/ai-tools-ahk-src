@@ -11,6 +11,8 @@ confirm_before_send=true
 unverified_target_policy=popup
 ; Set true only if you want Ctrl+A when no selection can be captured.
 allow_select_all_fallback=false
+; Set true to skip Review Before Send when clipboard owner evidence is uncertain.
+allow_unverified_clipboard_owner=false
 
 ;------------------------------------------------------------------------------
 ; Hotkeys  

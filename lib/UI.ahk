@@ -305,7 +305,8 @@ DispatchPromptMenuItem(promptName, dispatchFn := "", *) {
 }
 
 DispatchPromptMenuSelection(promptName) {
-    global _pendingSelection, _pendingSelectionReady
+    global _pendingSelection, _pendingSelectionReady, _pendingTargetHwnd, _pendingTargetContext
+    global _pendingCaptureHooks, _pendingInvocationActive, _captureActive
     if (_pendingSelectionReady) {
         captured := _pendingSelection
         _pendingSelection := ""
@@ -316,6 +317,17 @@ DispatchPromptMenuSelection(promptName) {
         } else {
             PromptHandler(promptName, false, captured)
         }
+    } else if (_pendingInvocationActive) {
+        targetHwnd := _pendingTargetHwnd
+        targetContext := _pendingTargetContext
+        if !targetHwnd {
+            captured := BuildSelectionCaptureResult(false, "", "missing_target", targetContext, A_TickCount)
+        } else {
+            _captureActive := true
+            try captured := CaptureMenuSelection(targetHwnd, CLIPBOARD_WAIT_SHORT, _pendingCaptureHooks, targetContext)
+            finally _captureActive := false
+        }
+        PromptHandler(promptName, false, captured, targetContext)
     } else {
         PromptHandler(promptName)
     }
@@ -340,9 +352,15 @@ ShowBusyTooltip(message := "Request already in progress. Please wait for it to c
 }
 
 ClearPendingCaptureContext() {
-    global _pendingSelection, _pendingSelectionReady, _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
+    global _pendingSelection, _pendingSelectionReady, _pendingTargetHwnd, _pendingTargetContext, _pendingCaptureHooks
+    global _pendingInvocationActive
+    global _lastInputAcquisitionMs, _lastInputAcquisitionStart, _activeTargetContext
     _pendingSelection := ""
     _pendingSelectionReady := false
+    _pendingTargetHwnd := 0
+    _pendingTargetContext := ""
+    _pendingCaptureHooks := ""
+    _pendingInvocationActive := false
     _lastInputAcquisitionMs := 0
     _lastInputAcquisitionStart := 0
     _activeTargetContext := ""
@@ -366,10 +384,10 @@ GetMenuTargetProcessName(targetHwnd, hooks := "") {
         return ""
 }
 
-CaptureMenuSelection(targetHwnd, waitSeconds, hooks := "") {
+CaptureMenuSelection(targetHwnd, waitSeconds, hooks := "", targetContext := "") {
     if (IsObject(hooks) && hooks.Has("captureSelection"))
         return hooks["captureSelection"].Call(targetHwnd, waitSeconds)
-    return CaptureExistingSelection(targetHwnd, waitSeconds)
+    return CaptureExistingSelection(targetHwnd, waitSeconds, targetContext)
 }
 
 ShowMenuForHotkey(hooks := "") {
@@ -393,6 +411,7 @@ RecordMenuOpenMetrics(captureBeforeMenu, startedAt, captureElapsedMs := 0, outco
 
 ExecutePopupMenuHotkey(hooks := "") {
     global _captureActive, _popupMenuOpen, _pendingSelection, _pendingSelectionReady
+    global _pendingTargetHwnd, _pendingTargetContext, _pendingCaptureHooks, _pendingInvocationActive
     global CLIPBOARD_WAIT_SHORT
 
     if (IsRequestOrCaptureBusy()) {
@@ -402,15 +421,20 @@ ExecutePopupMenuHotkey(hooks := "") {
 
     menuEntryStart := A_TickCount
     targetHwnd := GetMenuTargetWindow(hooks)
+    targetContext := targetHwnd ? CaptureTargetContext(targetHwnd) : ""
     processName := GetMenuTargetProcessName(targetHwnd, hooks)
     strategy := GetSelectionStrategy(processName)
     waitSeconds := IsSet(CLIPBOARD_WAIT_SHORT) ? CLIPBOARD_WAIT_SHORT : 1
     captureElapsedMs := 0
+    _pendingTargetHwnd := targetHwnd
+    _pendingTargetContext := targetContext
+    _pendingCaptureHooks := hooks
+    _pendingInvocationActive := true
 
     if (strategy["captureBeforeMenu"]) {
         _captureActive := true
         try {
-            capture := CaptureMenuSelection(targetHwnd, waitSeconds, hooks)
+            capture := CaptureMenuSelection(targetHwnd, waitSeconds, hooks, targetContext)
             captureElapsedMs := IsObject(capture) ? capture.Get("elapsedMs", 0) : 0
             _pendingSelection := capture
             _pendingSelectionReady := true
@@ -425,6 +449,10 @@ ExecutePopupMenuHotkey(hooks := "") {
         }
     } else {
         ClearPendingCaptureContext()
+        _pendingTargetHwnd := targetHwnd
+        _pendingTargetContext := targetContext
+        _pendingCaptureHooks := hooks
+        _pendingInvocationActive := true
         _popupMenuOpen := true
     }
 
@@ -438,9 +466,13 @@ ExecutePopupMenuHotkey(hooks := "") {
         _popupMenuOpen := false
         if (_pendingSelectionReady) {
             ClearPendingCaptureContext()
-        } else {
+        } else if (_pendingInvocationActive) {
             _pendingSelection := ""
             _pendingSelectionReady := false
+            _pendingTargetHwnd := 0
+            _pendingTargetContext := ""
+            _pendingCaptureHooks := ""
+            _pendingInvocationActive := false
         }
         SchedulePendingReloadIfIdle()
     }
@@ -463,6 +495,9 @@ StripMenuAccelerators(label) {
 ; Returns Map with keys: cancelled, promptName, templateText, selectedText, extraContext
 ShowReviewBeforeSend(initialPromptName, selectedText) {
     global _reviewActive
+    global _reviewHooks
+    if (IsSet(_reviewHooks) && IsObject(_reviewHooks) && _reviewHooks.Has("showReview"))
+        return _reviewHooks["showReview"].Call(initialPromptName, selectedText)
     _reviewActive := true
     try {
         items := BuildReviewPromptList(GetPopupMenuConfiguration()["entries"], initialPromptName)
