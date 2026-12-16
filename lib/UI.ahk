@@ -4,6 +4,7 @@
 ;# Globals (shared with main script)
 global _iMenu := ""
 global _displayResponse := false
+global RESPONSE_FONT_SIZE := 20
 global _responseViewers := Map()
 global _responseViewerPool := []
 global _responseHotkeyRefCounts := Map("^a", 0, "^c", 0)
@@ -884,7 +885,7 @@ CreateResponseViewer(text, hooks := "") {
         viewer["browser"] := browser
         MaybeInjectViewerInitFailure(hooks, "activex")
 
-        options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:16, font_weight:400, line_height:"1.6"}
+        options := {css:GetResponseCSS(), font_name:"Segoe UI", font_size:RESPONSE_FONT_SIZE, font_weight:400, line_height:"1.6"}
         html := make_html(text, options, false)
 
         MaybeInjectViewerInitFailure(hooks, "prepare_document")

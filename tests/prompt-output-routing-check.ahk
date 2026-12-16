@@ -101,18 +101,43 @@ try {
     CheckEqual("global popup renders viewer", probe["viewerCalls"].Length, 1)
     CheckEqual("global popup does not paste", probe["pasteCalls"].Length, 0)
 
-    ; 3. Default German Explanation prompt from settings.ini.default uses explicit popup when global disabled
+    ; 3. Each German submenu prompt explicitly routes to a response-only popup for both global preferences
     WriteDefaultTemplateTestIni(port)
+    germanPromptNames := ["prompt_german_natural", "prompt_german_b1_b2", "prompt_german_b2_c1", "prompt_german_writing_b1_b2", "prompt_german_writing_b2_c1"]
+    for _, promptName in germanPromptNames {
+        CheckEqual(promptName " is configured for explicit popup", IniRead(SETTINGS_FILE, promptName, "response_type", ""), "popup")
+        CheckEqual(promptName " is configured for response-only output", IniRead(SETTINGS_FILE, promptName, "replace_selected", ""), "true")
+        CheckEqual(promptName " has prompt text", StrLen(Trim(IniRead(SETTINGS_FILE, promptName, "prompt", ""))) > 0, true)
+    }
+    for _, globalPopup in [false, true] {
+        _displayResponse := globalPopup
+        for index, promptName in germanPromptNames {
+            sourceText := "__german_source_" index "__"
+            _activeWin := 33300 + index
+            probe := ResetRoutingProbe()
+            A_Clipboard := "__german_clipboard_" index "__"
+            StartTestRequest("mode_chat_completion", promptName, GetSetting(promptName, "prompt"), sourceText, GetSetting(promptName, "prompt_end", ""), probe)
+            CheckEqual(promptName " captures explicit popup", _activeRequestContext["explicitPopup"], true)
+            CheckEqual(promptName " captures effective popup preference", _activeRequestContext["showPopup"], true)
+            WaitForTestRequest()
+            CheckEqual(promptName " renders response in viewer", probe["viewerCalls"].Length, 1)
+            CheckEqual(promptName " viewer response has no duplicated source prefix", probe["viewerCalls"][1], "plain reply")
+            CheckEqual(promptName " never pastes into source window", probe["pasteCalls"].Length, 0)
+            CheckEqual(promptName " leaves source clipboard untouched", A_Clipboard, "__german_clipboard_" index "__")
+        }
+    }
+
+    ; German submenu explicit-popup viewer failure uses clipboard recovery without source paste
     _displayResponse := false
-    _activeWin := 33333
-    probe := ResetRoutingProbe()
-    StartTestRequest("mode_chat_completion", "prompt_german_explanation", GetSetting("prompt_german_explanation", "prompt"), "Guten Tag", "", probe)
-    CheckEqual("german explanation captures explicitPopup", _activeRequestContext["explicitPopup"], true)
-    CheckEqual("german explanation captures showPopup", _activeRequestContext["showPopup"], true)
+    _activeWin := 33399
+    probe := ResetRoutingProbe(true, "German learning viewer failed")
+    A_Clipboard := "__german_failure_sentinel__"
+    StartTestRequest("mode_chat_completion", "prompt_german_writing_b1_b2", GetSetting("prompt_german_writing_b1_b2", "prompt"), "__german_failure_source__", GetSetting("prompt_german_writing_b1_b2", "prompt_end", ""), probe)
+    CheckEqual("German popup failure captures explicit route", _activeRequestContext["explicitPopup"], true)
     WaitForTestRequest()
-    CheckEqual("german explanation renders viewer", probe["viewerCalls"].Length, 1)
-    CheckEqual("german explanation renders full text", probe["viewerCalls"][1], "Guten TagMock German explanation")
-    CheckEqual("german explanation does not paste", probe["pasteCalls"].Length, 0)
+    CheckEqual("German popup failure does not paste", probe["pasteCalls"].Length, 0)
+    CheckEqual("German popup failure recovers response to clipboard", A_Clipboard, "plain reply")
+    CheckEqual("German popup failure notifies clipboard recovery", HasMessage(probe["notifications"], "copied to the clipboard"), true)
 
     ; 4a. In-flight settings change: explicit popup stays explicit popup even if INI flips to paste and viewer fails
     WriteBaseIni(port)
@@ -317,6 +342,7 @@ WriteDefaultTemplateTestIni(port) {
     IniWrite("local-test-key", SETTINGS_FILE, "settings", "default_api_key")
     IniWrite("http://127.0.0.1:" port "/generate", SETTINGS_FILE, "mode_chat_completion", "endpoint")
     IniWrite("local-test", SETTINGS_FILE, "mode_chat_completion", "model")
+    ReloadSettingsCache()
 }
 
 RewriteIniExplicitToPaste(port) {

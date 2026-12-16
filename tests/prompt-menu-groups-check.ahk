@@ -242,14 +242,37 @@ try {
     }
 
     defaultFile := A_ScriptDir "\..\settings.ini.default"
+    defaultParsed := ParseIniSnapshot(defaultFile)
+    CheckEqual("default template parses as UTF-8", defaultParsed["readable"], true)
     defaultMenu := IniRead(defaultFile, "popup_menu")
     CheckEqual("default menu contains German group", InStr(defaultMenu, "group_german") > 0, true)
     CheckEqual("German Explanation is a direct menu entry", InStr(defaultMenu, "prompt_german_explanation") > 0, true)
     CheckEqual("German Explanation uses the E accelerator", IniRead(defaultFile, "prompt_german_explanation", "menu_text"), "&E - German Explanation")
-    CheckEqual("default German group order", IniRead(defaultFile, "group_german", "items"), "prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1")
-    for _, promptName in ["prompt_german_natural", "prompt_german_b1_b2", "prompt_german_b2_c1"] {
-        CheckEqual(promptName " preserves meaning and facts", InStr(IniRead(defaultFile, promptName, "prompt"), "preserving the original meaning and every factual detail") > 0, true)
-        CheckEqual(promptName " rewrites only German text", InStr(IniRead(defaultFile, promptName, "prompt"), "Output only the rewritten German text") > 0, true)
+    germanPromptNames := ["prompt_german_natural", "prompt_german_b1_b2", "prompt_german_b2_c1", "prompt_german_writing_b1_b2", "prompt_german_writing_b2_c1"]
+    CheckEqual("default German group order", defaultParsed["sections"]["group_german"]["entries"]["items"], JoinArray(germanPromptNames, ", "))
+    CheckEqual("German Explanation is not duplicated in the submenu", InStr(defaultParsed["sections"]["group_german"]["entries"]["items"], "prompt_german_explanation") > 0, false)
+    germanPromptLabels := ["&1 - Natural German", "&2 - Learn German B1–B2", "&3 - Learn German B2–C1", "&4 - Writing B1–B2", "&5 - Writing B2–C1"]
+    for index, promptName in germanPromptNames {
+        promptSettings := defaultParsed["sections"][promptName]["entries"]
+        CheckEqual(promptName " uses sequential accelerator and label", promptSettings["menu_text"], germanPromptLabels[index])
+        CheckEqual(promptName " explicitly uses popup output", promptSettings["response_type"], "popup")
+        CheckEqual(promptName " does not prepend selected input", promptSettings["replace_selected"], "true")
+        promptText := String(promptSettings["prompt"])
+        promptSystem := promptSettings.Has("prompt_system") ? StrLower(String(promptSettings["prompt_system"])) : ""
+        promptTextLower := StrLower(promptText)
+        CheckEqual(promptName " has a response-format section", InStr(promptText, "RESPONSE FORMAT:") > 0, true)
+        CheckEqual(promptName " explains corrections and improvements", InStr(promptTextLower, "explain") > 0 && InStr(promptTextLower, "why") > 0, true)
+        CheckEqual(promptName " distinguishes errors from optional changes", InStr(promptTextLower, "optional") > 0 && InStr(promptTextLower, "error") > 0, true)
+        CheckEqual(promptName " has no conflicting rewrite-only system prompt", InStr(promptSystem, "output only") == 0, true)
+        CheckEqual(promptName " uses supplied text directly without leftover wrapper", promptSettings.Has("prompt_end") == false, true)
+        if (promptName == "prompt_german_natural")
+            CheckEqual("G1 uses its own correction and natural-German structure", InStr(promptText, "## Minimal Correction") > 0 && InStr(promptText, "## Natural German") > 0 && InStr(promptText, "## Patterns to Remember") > 0, true)
+        else if (promptName == "prompt_german_b1_b2")
+            CheckEqual("G2 uses B1-B2 learning structure", InStr(promptText, "## Minimal Correction") > 0 && InStr(promptText, "## Improved B1-B2 Version") > 0 && InStr(promptText, "## Reusable Patterns") > 0, true)
+        else if (promptName == "prompt_german_b2_c1")
+            CheckEqual("G3 uses B2-C1 learning structure", InStr(promptText, "## Minimal Correction") > 0 && InStr(promptText, "## Improved B2-C1 Version") > 0 && InStr(promptText, "## Vocabulary and Structures") > 0, true)
+        else
+            CheckEqual(promptName " uses writing-coach structure", InStr(promptText, "## Improved Text") > 0 && InStr(promptText, "## Errors and Corrections") > 0 && InStr(promptText, "## Writing Improvements") > 0 && InStr(promptText, "## Patterns to Reuse") > 0, true)
     }
     CheckEqual("German Explanation explicitly uses popup output", IniRead(defaultFile, "prompt_german_explanation", "response_type"), "popup")
 
@@ -265,9 +288,9 @@ try {
     germanGroupIdx := FindMenuEntryIndex(defaultConfig["entries"], "group_german") - 1
     CheckEqual("default menu German group label", GetWin32MenuText(nativeDefaultMenu.Handle, germanGroupIdx), "&G - German")
     hDefaultGermanSub := DllCall("GetSubMenu", "ptr", nativeDefaultMenu.Handle, "int", germanGroupIdx, "ptr")
-    CheckEqual("default German submenu child 1", GetWin32MenuText(hDefaultGermanSub, 0), "&1 - Natural German")
-    CheckEqual("default German submenu child 2", InStr(GetWin32MenuText(hDefaultGermanSub, 1), "&2 - German") == 1, true)
-    CheckEqual("default German submenu child 3", InStr(GetWin32MenuText(hDefaultGermanSub, 2), "&3 - German") == 1, true)
+    CheckEqual("default German submenu contains five choices", DllCall("GetMenuItemCount", "ptr", hDefaultGermanSub), 5)
+    for index, label in germanPromptLabels
+        CheckEqual("default German submenu label " index, GetWin32MenuText(hDefaultGermanSub, index - 1), label)
     germanExpIdx := FindMenuEntryIndex(defaultConfig["entries"], "prompt_german_explanation") - 1
     CheckEqual("default menu German Explanation label", GetWin32MenuText(nativeDefaultMenu.Handle, germanExpIdx), "&E - German Explanation")
     if (interactiveMode) {
@@ -283,6 +306,21 @@ try {
         AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
         RunNativeMenuWithKeys(nativeDefaultMenu, "g3")
         CheckEqual("default G then 3 selects B2-C1 German", JoinArray(defaultDispatch, ","), "prompt_german_b2_c1")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g4")
+        CheckEqual("default G then 4 selects B1-B2 writing", JoinArray(defaultDispatch, ","), "prompt_german_writing_b1_b2")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g5")
+        CheckEqual("default G then 5 selects B2-C1 writing", JoinArray(defaultDispatch, ","), "prompt_german_writing_b2_c1")
+        defaultDispatch := []
+        nativeDefaultMenu := Menu()
+        AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
+        RunNativeMenuWithKeys(nativeDefaultMenu, "g{Esc}")
+        CheckEqual("Escape cancels German submenu without dispatch", defaultDispatch.Length, 0)
         defaultDispatch := []
         nativeDefaultMenu := Menu()
         AddPromptMenuEntries(nativeDefaultMenu, defaultConfig["entries"], DispatchProbe.Bind(defaultDispatch))
@@ -302,7 +340,16 @@ try {
         CheckEqual("existing settings have no ambiguous menu accelerators", HasDiagnostic(existingConfig["diagnostics"], "Conflicting accelerator"), false)
         personalGermanGroup := FindMenuEntry(existingConfig["entries"], "group_german")
         CheckEqual("existing settings contain German submenu", IsObject(personalGermanGroup), true)
-        CheckEqual("existing settings use configured German level order", JoinArray(GetMenuEntryNames(personalGermanGroup["items"]), ","), "prompt_german_natural,prompt_german_b1_b2,prompt_german_b2_c1")
+        CheckEqual("existing settings use configured German level order", JoinArray(GetMenuEntryNames(personalGermanGroup["items"]), ","), "prompt_german_natural,prompt_german_b1_b2,prompt_german_b2_c1,prompt_german_writing_b1_b2,prompt_german_writing_b2_c1")
+        existingParsed := ParseIniSnapshot(settingsArg)
+        for _, promptName in ["prompt_german_natural", "prompt_german_b1_b2", "prompt_german_b2_c1", "prompt_german_writing_b1_b2", "prompt_german_writing_b2_c1"] {
+            promptSettings := existingParsed["sections"][promptName]["entries"]
+            promptText := StrLower(String(promptSettings["prompt"]))
+            CheckEqual(promptName " local prompt includes corrections and teaching", InStr(promptText, "errors") > 0 && InStr(promptText, "patterns") > 0 && InStr(promptText, "why") > 0, true)
+            CheckEqual(promptName " local prompt matches the reviewed template", String(promptSettings["prompt"]), String(defaultParsed["sections"][promptName]["entries"]["prompt"]))
+            CheckEqual(promptName " local prompt has no rewrite-only system override", promptSettings.Has("prompt_system") == false, true)
+            CheckEqual(promptName " local prompt has no leftover wrapper", promptSettings.Has("prompt_end") == false, true)
+        }
         CheckEqual("existing explanation prompt remains a direct action", FindMenuEntryType(existingConfig["entries"], "prompt_explain_german"), "prompt")
         CheckEqual("existing explanation prompt keeps explicit popup routing", GetSetting("prompt_explain_german", "response_type", ""), "popup")
         InitPopupMenu()
@@ -310,7 +357,7 @@ try {
         groupMenuIndex := groupEntryIndex + 1 ; built-in toggle and separator precede configured entries
         submenuHandle := DllCall("GetSubMenu", "ptr", _iMenu.Handle, "int", groupMenuIndex, "ptr")
         CheckEqual("production popup menu creates German submenu", submenuHandle != 0, true)
-        CheckEqual("production German submenu has all levels", DllCall("GetMenuItemCount", "ptr", submenuHandle), 3)
+        CheckEqual("production German submenu has all five learning modes", DllCall("GetMenuItemCount", "ptr", submenuHandle), 5)
     }
 } catch as e {
     if FileExist(SETTINGS_FILE) && InStr(SETTINGS_FILE, A_Temp)

@@ -43,7 +43,14 @@ The default hotkeys and prompts are set to the following:
 
 `Ctrl+Shift+k` - (Prompt Menu) - Opens prompt menu to run chosen prompt on currently selected text.
 
-In the default prompt menu, press `G` to open the German submenu, then press `1` for natural German, `2` for German at B1–B2, or `3` for German at B2–C1. Press `Esc` to close the submenu without running a prompt. Press `E` for German Explanation; it remains a direct menu action and opens its response in a separate window.
+In the default prompt menu, press `G` to open the German submenu, then choose:
+- `1` — **Natural German** (idiomatic German learning feedback without a fixed CEFR target)
+- `2` — **Learn German B1–B2** (sentence-level corrections, practical vocabulary, and reusable structures)
+- `3` — **Learn German B2–C1** (sentence-level corrections, precision, nuance, and grammatical flexibility)
+- `4` — **Writing B1–B2** (complete improved German text plus coaching on clarity, audience, sentence flow, and short-text organization)
+- `5` — **Writing B2–C1** (complete improved German text plus coaching on cohesion, information flow, register, and argumentation)
+
+All five German learning and writing modes open in a separate response window (`response_type=popup`) without modifying your source selection so you can review, copy, and paste manually. Press `Esc` to close the submenu without running a prompt. Press `E` for **German Explanation**; it remains a direct menu action and opens its response in a separate window.
 
 Auto-select hotkeys (`hotkey_1`, `hotkey_2`) optional and blank by default in `settings.ini.default`.
 
@@ -63,10 +70,14 @@ prompt_german_explanation
 
 [group_german]
 menu_text="&G - German"
-items=prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1
+items=prompt_german_natural, prompt_german_b1_b2, prompt_german_b2_c1, prompt_german_writing_b1_b2, prompt_german_writing_b2_c1
 ```
 
-To add the German rewrite levels to an existing installation, copy `[group_german]` and the `[prompt_german_b1_b2]` and `[prompt_german_b2_c1]` sections from `settings.ini.default`, then add `group_german` to `[popup_menu]` in the desired position. Keep your existing Natural German prompt and place it in `group_german` as the first item. If you already have a German explanation prompt such as `[prompt_explain_german]`, preserve its prompt instructions, set `menu_text="&E - German Explanation"` and `response_type=popup`, and keep that prompt's name in `[popup_menu]`. Otherwise, copy `[prompt_german_explanation]` from the default file and add it to `[popup_menu]`. Save the file, then choose **Reload settings** from the tray menu. The application does not merge or replace an existing `settings.ini`.
+To adopt the expanded German learning and writing submenu in an existing installation safely (the application never merges or replaces an existing `settings.ini`):
+1. Back up your existing `settings.ini` before making edits.
+2. Merge only `[group_german]` and the five German prompt sections (`[prompt_german_natural]`, `[prompt_german_b1_b2]`, `[prompt_german_b2_c1]`, `[prompt_german_writing_b1_b2]`, `[prompt_german_writing_b2_c1]`) from `settings.ini.default` into your `settings.ini`, keeping `group_german` in `[popup_menu]` where you want it to appear. Keep all unrelated prompts, hotkeys, and provider/inference settings untouched.
+3. Keep any existing custom German explanation prompt (such as `[prompt_explain_german]` or `[prompt_german_explanation]`): preserve its custom prompt instructions and keep that prompt's name as a direct entry in `[popup_menu]` (not inside `group_german`) with `menu_text="&E - German Explanation"` and `response_type=popup`. Otherwise, copy `[prompt_german_explanation]` from `settings.ini.default` and add it to `[popup_menu]`.
+4. Save `settings.ini`, then choose **Reload settings** from the tray menu.
 
 
 ### Safe response delivery and wait indicator

@@ -21,6 +21,7 @@ _debug := false
 DEBUG_LOG_FILE := A_ScriptDir "\response-viewer-check.log"
 _viewerChecks := Map(
     "selection", false,
+    "fontSize", false,
     "selectAll", false,
     "noSelection", false,
     "multiWindow", false,
@@ -35,6 +36,13 @@ responseGui := ""
 responseGui2 := ""
 
 try {
+    ; Verify cache invalidation before supplying the application's stylesheet.
+    css1 := GetResponseCSS()
+    InvalidateResponseCSSCache()
+    css2 := GetResponseCSS()
+    _viewerChecks["cssCache"] := (css1 == css2) && (!FileExist(A_ScriptDir "\res\style.css") || StrLen(css1) > 0)
+    _responseCssCache := FileRead(A_ScriptDir "\..\res\style.css")
+
     responseGui := CreateResponseViewer("marker_alpha selectable_word`nmarker_omega")
     if !IsObject(responseGui)
         throw Error("Failed to create primary response viewer")
@@ -42,6 +50,11 @@ try {
         throw Error("Expected 1 active viewer and refcount 1 for ^a/^c")
 
     browser := responseGui["IE"].Value
+    actualFontSize := browser.document.body.currentStyle.fontSize
+    expectedFontSize := RESPONSE_FONT_SIZE "px"
+    _viewerChecks["fontSize"] := actualFontSize == expectedFontSize
+    if !_viewerChecks["fontSize"]
+        throw Error("Response text font size expected " expectedFontSize ", got " actualFontSize)
     range := browser.document.body.createTextRange()
     range.findText("marker_alpha")
     range.select()
@@ -136,12 +149,6 @@ try {
         throw Error("Closed ActiveX viewers leaked USER objects: before=" userObjectsBeforeCycles ", after=" userObjectsAfterCycles)
     _viewerChecks["repeatedCycles"] := true
 
-    ; CSS cache and invalidation
-    css1 := GetResponseCSS()
-    InvalidateResponseCSSCache()
-    css2 := GetResponseCSS()
-    _viewerChecks["cssCache"] := (css1 == css2) && (!FileExist(A_ScriptDir "\res\style.css") || StrLen(css1) > 0)
-
     ; Cursor ownership safety
     if (IsSystemCursorOwned() || RestoreCursor() != false)
         throw Error("RestoreCursor should be a no-op when cursor is not owned")
@@ -173,10 +180,14 @@ if (GetActiveResponseViewerCount() != 0 || GetPooledResponseViewerCount() != 0) 
 }
 
 passed := true
-for _, ok in _viewerChecks
+failedChecks := []
+for name, ok in _viewerChecks {
     passed := passed && ok
+    if !ok
+        failedChecks.Push(name)
+}
 if (!passed)
-    FileAppend("FAIL: one or more viewer checks returned false`n", A_ScriptDir "\response-viewer-check.result")
+    FileAppend("FAIL: viewer checks returned false: " JoinArray(failedChecks, ", ") "`n", A_ScriptDir "\response-viewer-check.result")
 else if FileExist(A_ScriptDir "\response-viewer-check.result")
     FileDelete(A_ScriptDir "\response-viewer-check.result")
 ExitApp(passed ? 0 : 1)
