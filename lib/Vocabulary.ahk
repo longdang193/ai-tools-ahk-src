@@ -55,7 +55,7 @@ VocabAsk(*) {
         return
     try {
         if IsObject(_vocabWindow) && _vocabWindow["ask"] {
-            _vocabWindow["gui"].Show()
+            VocabShowWindow(_vocabWindow)
             _vocabWindow["source"].Focus()
         } else {
             VocabShow(Map(), true, false)
@@ -146,7 +146,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
         : (source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
         : (w["verified"] ? "Sentence recovered. Ready to mine." : "Check or enter the full original sentence before generating."))
     VocabRenderRows()
-    w["gui"].Show("w710 h625")
+    VocabShowWindow(w)
     if ask
         w["source"].Focus()
     if !ask && autoGenerate && w["verified"] && !ParseBooleanValue(GetSetting("settings", "confirm_before_send", true), true)
@@ -161,7 +161,7 @@ VocabSwitchMode(*) {
 }
 
 VocabBuildWindow() {
-    g := Gui("+AlwaysOnTop +ToolWindow", "AI Tools · Vocabulary Capture")
+    g := Gui("+AlwaysOnTop +ToolWindow +Resize +MinSize640x585", "AI Tools · Vocabulary Capture")
     g.BackColor := "F5F6F9"
     g.SetFont("s10", "Segoe UI")
     g.SetFont("s16 Bold")
@@ -180,25 +180,29 @@ VocabBuildWindow() {
     status := g.AddText("x18 y244 w674 h23", "")
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning"])
     list.ModifyCol(1, 240), list.ModifyCol(2, 405)
+    listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 BackgroundDCE3EF", "")
     exampleLabel := g.AddText("x18 y449 w365", "Example in context")
     newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
     toggleExample := g.AddButton("x534 y442 w158 h27 Disabled", "Use original")
     module := DllCall("LoadLibrary", "str", "Msftedit.dll", "ptr")
     if module {
-        example := g.AddCustom("x18 y471 w674 h65 ClassRICHEDIT50W +0x800 +0x4 +0x200000 +0x100000")
+        example := g.AddCustom("x18 y471 w674 h65 ClassRICHEDIT50W +0x800 +0x4 +0x200000")
         ; ES_READONLY + ES_MULTILINE; formatting sent only to our own control.
     } else {
-        example := g.AddEdit("x18 y471 w674 h65 ReadOnly", "")
+        example := g.AddEdit("x18 y471 w674 h65 ReadOnly Wrap VScroll", "")
     }
-    translation := g.AddEdit("x18 y541 w674 h39 ReadOnly Wrap", "")
+    translationSplitter := g.AddText("x18 y538 w674 h12 Center +0x100 BackgroundDCE3EF", "")
+    translationLabel := g.AddText("x18 y551 w674 h19", "Sentence translation")
+    translation := g.AddEdit("x18 y570 w674 h100 ReadOnly Wrap VScroll", "")
     add := g.AddButton("x18 y586 w158 h32 Disabled", "+ Add selected")
     selectAll := g.AddButton("x184 y586 w100 h32 Disabled", "Select all")
     cancel := g.AddButton("x508 y586 w88 h32 Disabled", "Cancel AI")
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
-        "list", list, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel,
+        "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false,
-        "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel)
+        "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
+        "layout", Map("width", 710, "height", 730, "weights", [0.45, 0.20, 0.35], "positions", Map(), "columnWidth", 0, "shown", false, "drag", ""))
     modeButton.OnEvent("Click", VocabSwitchMode)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
     generate.OnEvent("Click", (*) => VocabGenerate(false))
@@ -216,7 +220,233 @@ VocabBuildWindow() {
     close.OnEvent("Click", (*) => g.Hide())
     g.OnEvent("Close", (*) => (g.Hide(), 1))
     g.OnEvent("Escape", (*) => VocabEscape(g))
+    g.OnEvent("Size", VocabOnSize.Bind(w))
+    VocabInstallSplitterHandlers()
+    VocabApplyLayout(w, 710, 730)
     return w
+}
+
+; All measurements are GUI logical units. Use the same layout in both modes.
+; The first show has a larger translation pane; subsequent shows retain size.
+VocabShowWindow(w) {
+    layout := w["layout"]
+    if layout["shown"] {
+        w["gui"].Show()
+        return
+    }
+    MonitorGetWorkArea(, &left, &top, &right, &bottom)
+    scale := A_ScreenDPI / 96
+    width := Max(640, Min(710, Floor((right-left) / scale) - 24))
+    height := Max(585, Min(730, Floor((bottom-top) / scale) - 54))
+    w["gui"].Show("w" width " h" height)
+    layout["shown"] := true
+}
+
+VocabPaneMinima() => [78, 56, 64]
+
+VocabPaneHeights(height, weights) {
+    mins := VocabPaneMinima()
+    extra := Max(0, height - 383 - mins[1] - mins[2] - mins[3])
+    first := Max(0, Min(extra, Round(extra * weights[1])))
+    second := Max(0, Min(extra - first, Round(extra * weights[2])))
+    return [mins[1] + first, mins[2] + second, mins[3] + extra - first - second]
+}
+
+VocabResizePanes(heights, split, delta) {
+    mins := VocabPaneMinima()
+    adjusted := heights.Clone()
+    change := Max(mins[split] - heights[split], Min(delta, heights[split + 1] - mins[split + 1]))
+    adjusted[split] += change
+    adjusted[split + 1] -= change
+    return adjusted
+}
+
+VocabPaneWeights(heights, fallback) {
+    mins := VocabPaneMinima()
+    extra := heights[1] + heights[2] + heights[3] - mins[1] - mins[2] - mins[3]
+    if extra <= 0
+        return fallback
+    return [(heights[1] - mins[1]) / extra, (heights[2] - mins[2]) / extra, (heights[3] - mins[3]) / extra]
+}
+
+VocabOnSize(w, guiObj, minMax, width, height) {
+    if minMax = -1
+        return
+    VocabEndSplitterDrag(w)
+    VocabApplyLayout(w, width, height)
+}
+
+VocabMove(w, name, x, y, width, height) {
+    ; During drag most controls do not move. Skip redundant Win32 writes.
+    pos := x "|" y "|" width "|" height
+    positions := w["layout"]["positions"]
+    if positions.Get(name, "") != pos {
+        w[name].Move(x, y, width, height)
+        positions[name] := pos
+    }
+}
+
+VocabApplyLayout(w, width, height, panes := unset) {
+    layout := w["layout"]
+    width := Max(640, width), height := Max(585, height)
+    if !IsSet(panes)
+        panes := VocabPaneHeights(height, layout["weights"])
+    layout["width"] := width, layout["height"] := height, layout["heights"] := panes
+    margin := 18, contentW := width - 2*margin
+    exportX := width - margin - 92, settingsX := exportX - 6 - 88, modeX := settingsX - 6 - 158
+    VocabMove(w, "heading", margin, 14, modeX - margin - 8, 30)
+    VocabMove(w, "language", margin, 48, contentW, 22)
+    VocabMove(w, "modeButton", modeX, 16, 158, 32)
+    VocabMove(w, "settingsButton", settingsX, 16, 88, 32)
+    VocabMove(w, "exportButton", exportX, 16, 92, 32)
+    VocabMove(w, "sourceLabel", margin, 76, contentW, 20)
+    VocabMove(w, "source", margin, 98, contentW, 80)
+    VocabMove(w, "generate", margin, 187, 132, 33)
+    VocabMove(w, "regenerate", 158, 187, 116, 33)
+    enrichX := width - margin - 148
+    VocabMove(w, "request", 282, 189, enrichX - 282 - 8, 30)
+    VocabMove(w, "enrich", enrichX, 187, 148, 33)
+    VocabMove(w, "status", margin, 227, contentW, 23)
+    listY := 251
+    VocabMove(w, "list", margin, listY, contentW, panes[1])
+    if layout["columnWidth"] != contentW {
+        usable := contentW - 25
+        first := Max(170, Round(usable * 0.38))
+        w["list"].ModifyCol(1, first), w["list"].ModifyCol(2, usable - first)
+        layout["columnWidth"] := contentW
+    }
+    split1 := listY + panes[1] + 3
+    VocabMove(w, "listSplitter", margin, split1, contentW, 12)
+    headerY := split1 + 14
+    toggleX := width - margin - 158, newX := toggleX - 6 - 140
+    VocabMove(w, "exampleLabel", margin, headerY + 5, newX - margin - 8, 23)
+    VocabMove(w, "newExample", newX, headerY, 140, 27)
+    VocabMove(w, "toggleExample", toggleX, headerY, 158, 27)
+    exampleY := headerY + 30
+    VocabMove(w, "example", margin, exampleY, contentW, panes[2])
+    split2 := exampleY + panes[2] + 3
+    VocabMove(w, "translationSplitter", margin, split2, contentW, 12)
+    translationLabelY := split2 + 14
+    VocabMove(w, "translationLabel", margin, translationLabelY, contentW, 19)
+    VocabMove(w, "translation", margin, translationLabelY + 20, contentW, panes[3])
+    bottomY := height - 40
+    VocabMove(w, "add", margin, bottomY, 158, 32)
+    VocabMove(w, "selectAll", 184, bottomY, 100, 32)
+    closeX := width - margin - 88
+    VocabMove(w, "cancel", closeX - 96, bottomY, 88, 32)
+    VocabMove(w, "close", closeX, bottomY, 88, 32)
+}
+
+VocabInstallSplitterHandlers() {
+    static installed := false
+    if installed
+        return
+    OnMessage(0x201, VocabSplitterDown) ; WM_LBUTTONDOWN
+    OnMessage(0x200, VocabSplitterMove) ; WM_MOUSEMOVE
+    OnMessage(0x202, VocabSplitterUp)   ; WM_LBUTTONUP
+    OnMessage(0x215, VocabSplitterCaptureChanged) ; WM_CAPTURECHANGED
+    OnMessage(0x20, VocabSplitterCursor) ; WM_SETCURSOR
+    installed := true
+}
+
+VocabSplitterIndex(w, hwnd) {
+    if hwnd = w["listSplitter"].Hwnd
+        return 1
+    if hwnd = w["translationSplitter"].Hwnd
+        return 2
+    return 0
+}
+
+VocabCursorY() {
+    point := Buffer(8)
+    DllCall("GetCursorPos", "ptr", point.Ptr)
+    return NumGet(point, 4, "int")
+}
+
+VocabSplitterDown(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if !IsObject(_vocabWindow)
+        return
+    w := _vocabWindow
+    index := VocabSplitterIndex(w, hwnd)
+    if !index
+        return
+    rect := Buffer(16)
+    DllCall("GetClientRect", "ptr", w["gui"].Hwnd, "ptr", rect.Ptr)
+    layout := w["layout"]
+    scale := Max(0.1, NumGet(rect, 12, "int") / layout["height"])
+    layout["drag"] := Map("hwnd", hwnd, "split", index, "y", VocabCursorY(), "scale", scale, "heights", layout["heights"].Clone())
+    DllCall("SetCapture", "ptr", hwnd, "ptr")
+    if DllCall("GetCapture", "ptr") != hwnd
+        layout["drag"] := ""
+    return 0
+}
+
+VocabSplitterMove(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if !IsObject(_vocabWindow)
+        return
+    w := _vocabWindow, layout := w["layout"], drag := layout["drag"]
+    if !IsObject(drag) {
+        if VocabSplitterIndex(w, hwnd) {
+            VocabSetResizeCursor()
+            return 0
+        }
+        return
+    }
+    if hwnd != drag["hwnd"]
+        return
+    if !(wParam & 1) || DllCall("GetCapture", "ptr") != hwnd {
+        VocabEndSplitterDrag(w)
+        return
+    }
+    delta := Round((VocabCursorY() - drag["y"]) / drag["scale"])
+    heights := VocabResizePanes(drag["heights"], drag["split"], delta)
+    if heights[drag["split"]] != layout["heights"][drag["split"]] {
+        layout["weights"] := VocabPaneWeights(heights, layout["weights"])
+        VocabApplyLayout(w, layout["width"], layout["height"], heights)
+    }
+    return 0
+}
+
+VocabSplitterUp(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if IsObject(_vocabWindow) && IsObject(_vocabWindow["layout"]["drag"])
+        && hwnd = _vocabWindow["layout"]["drag"]["hwnd"] {
+        VocabEndSplitterDrag(_vocabWindow)
+        return 0
+    }
+}
+
+VocabSplitterCaptureChanged(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if IsObject(_vocabWindow) && IsObject(_vocabWindow["layout"]["drag"])
+        && hwnd = _vocabWindow["layout"]["drag"]["hwnd"]
+        _vocabWindow["layout"]["drag"] := ""
+}
+
+VocabEndSplitterDrag(w) {
+    drag := w["layout"]["drag"]
+    if IsObject(drag) {
+        w["layout"]["drag"] := ""
+        if DllCall("GetCapture", "ptr") = drag["hwnd"]
+            DllCall("ReleaseCapture")
+    }
+}
+
+VocabSplitterCursor(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if !IsObject(_vocabWindow)
+        return
+    if VocabSplitterIndex(_vocabWindow, hwnd) || VocabSplitterIndex(_vocabWindow, wParam) {
+        VocabSetResizeCursor()
+        return 1
+    }
+}
+
+VocabSetResizeCursor() {
+    static resizeCursor := DllCall("LoadCursorW", "ptr", 0, "ptr", 32645, "ptr") ; IDC_SIZENS
+    DllCall("SetCursor", "ptr", resizeCursor, "ptr")
 }
 
 VocabInvalidateSource() {

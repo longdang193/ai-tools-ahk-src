@@ -262,6 +262,45 @@ try {
     VocabRenderRows()
     Check("empty preview releases previous text", _vocabWindow["previewText"], "")
     Check("empty preview releases previous translation", _vocabWindow["translation"].Value, "")
+    ; Both modes use the same pane algorithm and actual native control bounds.
+    w := _vocabWindow
+    Check("default translation has substantial height", w["layout"]["heights"][3] >= 100, true)
+    Check("list divider has no visible wording", w["listSplitter"].Text, "")
+    Check("translation divider has no visible wording", w["translationSplitter"].Text, "")
+    CheckVocabLayout(w, 710, 730)
+    CheckVocabLayout(w, 640, 585)
+    minHeights := w["layout"]["heights"]
+    Check("minimum list height", minHeights[1] >= 78, true)
+    Check("minimum example height", minHeights[2] >= 56, true)
+    Check("minimum translation height", minHeights[3] >= 64, true)
+    CheckVocabLayout(w, 900, 820)
+    roomy := w["layout"]["heights"].Clone()
+    moved := VocabResizePanes(roomy, 2, -40)
+    Check("translation splitter enlarges translation", moved[3], roomy[3]+40)
+    Check("translation splitter reduces example", moved[2], roomy[2]-40)
+    Check("list height unchanged by translation splitter", moved[1], roomy[1])
+    w["layout"]["weights"] := VocabPaneWeights(moved, w["layout"]["weights"])
+    VocabApplyLayout(w, 900, 820, moved)
+    w["translation"].GetPos(,, , &translationHeight)
+    Check("actual translation control resized", translationHeight, moved[3])
+    clamped := VocabResizePanes(moved, 2, -10000)
+    Check("translation drag clamps example minimum", clamped[2], 56)
+    clamped := VocabResizePanes(moved, 1, -10000)
+    Check("list drag clamps results minimum", clamped[1], 78)
+    Check("list drag leaves translation height unchanged", clamped[3], moved[3])
+    CheckVocabLayout(w, 710, 730)
+    Check("resized pane preference preserved as window changes", w["layout"]["heights"][3] > 100, true)
+    ; Long previews must reflow instead of forcing the user to scroll sideways.
+    longSentence := "", longTranslation := ""
+    Loop 8 {
+        longSentence .= "This is a very long example sentence with several clauses and repeated words, designed to wrap naturally across many visible lines. "
+        longTranslation .= "This is a very long translation that needs to wrap across several lines in the read-only preview. "
+    }
+    VocabSetPreview(w, Map("example", longSentence, "translation", longTranslation, "ranges", []))
+    Check("long example native wraps", SendMessage(0xBA, 0, 0, w["example"].Hwnd) > 3, true)
+    Check("long translation native wraps", SendMessage(0xBA, 0, 0, w["translation"].Hwnd) > 3, true)
+    Check("example has no horizontal scrollbar", (WinGetStyle("ahk_id " w["example"].Hwnd) & 0x100000) = 0, true)
+    Check("translation has no horizontal scrollbar", (WinGetStyle("ahk_id " w["translation"].Hwnd) & 0x100000) = 0, true)
     _vocabWindow["gui"].Destroy()
     FileAppend("PASS " checks " vocabulary checks`n", "*")
 } catch as e {
@@ -343,4 +382,20 @@ TestAnki(action, params) {
             return 123456
     }
     throw Error("Unexpected action")
+}
+
+CheckVocabLayout(w, width, height) {
+    VocabApplyLayout(w, width, height)
+    for _, name in ["heading", "language", "modeButton", "settingsButton", "exportButton", "sourceLabel", "source",
+        "generate", "regenerate", "request", "enrich", "status", "list", "listSplitter", "exampleLabel", "newExample",
+        "toggleExample", "example", "translationSplitter", "translationLabel", "translation", "add", "selectAll", "cancel", "close"] {
+        w[name].GetPos(&x, &y, &cw, &ch)
+        Check("control fits " name " at " width "x" height, x >= 0 && y >= 0 && cw > 0 && ch > 0 && x+cw <= width+1 && y+ch <= height+1, true)
+    }
+    previousEnd := 0
+    for _, name in ["source", "generate", "status", "list", "listSplitter", "newExample", "example", "translationSplitter", "translationLabel", "translation", "add"] {
+        w[name].GetPos(, &y,, &ch)
+        Check("vertical layout does not overlap " name, y >= previousEnd, true)
+        previousEnd := y + ch
+    }
 }

@@ -271,13 +271,13 @@ try {
     WaitResult()
     Check("late Ask reply cannot repopulate stale results", w["list"].GetCount(), 0)
     Check("stale Ask reply cannot enable export", w["add"].Enabled, false)
-    PostMessage(0xF5, 0, 0, w["modeButton"].Hwnd)
-    Sleep(200)
+    ; Exercise the same button handler without depending on desktop focus.
+    VocabSwitchMode()
     Check("return to sentence mining", w["ask"], false)
     Check("sentence draft restored", w["source"].Value, "A different sentence.")
     Check("manual expression restored in mining UI", w["enrich"].Visible, true)
-    PostMessage(0xF5, 0, 0, w["modeButton"].Hwnd)
-    Sleep(200)
+    ; Exercise the same button handler without depending on desktop focus.
+    VocabSwitchMode()
     Check("question draft restored", w["source"].Value, "A new question")
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
