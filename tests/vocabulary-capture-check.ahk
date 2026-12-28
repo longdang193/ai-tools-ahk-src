@@ -392,6 +392,12 @@ CheckVocabLayout(w, width, height) {
         w[name].GetPos(&x, &y, &cw, &ch)
         Check("control fits " name " at " width "x" height, x >= 0 && y >= 0 && cw > 0 && ch > 0 && x+cw <= width+1 && y+ch <= height+1, true)
     }
+    for _, pair in [["list", "listSplitter"], ["example", "translationSplitter"]] {
+        w[pair[1]].GetPos(, &paneY,, &paneH)
+        w[pair[2]].GetPos(, &splitY,, &splitH)
+        Check("resize hit area starts at pane border " pair[2], splitY, paneY+paneH)
+        Check("resize hit area remains usable " pair[2], splitH >= 12 && (WinGetStyle("ahk_id " w[pair[2]].Hwnd) & 0x100) != 0, true)
+    }
     previousEnd := 0
     for _, name in ["source", "generate", "status", "list", "listSplitter", "newExample", "example", "translationSplitter", "translationLabel", "translation", "add"] {
         w[name].GetPos(, &y,, &ch)

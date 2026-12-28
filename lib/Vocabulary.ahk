@@ -162,7 +162,8 @@ VocabSwitchMode(*) {
 
 VocabBuildWindow() {
     g := Gui("+AlwaysOnTop +ToolWindow +Resize +MinSize640x585", "AI Tools · Vocabulary Capture")
-    g.BackColor := "F5F6F9"
+    windowBackground := "F5F6F9"
+    g.BackColor := windowBackground
     g.SetFont("s10", "Segoe UI")
     g.SetFont("s16 Bold")
     heading := g.AddText("x18 y14 w277 h30", "Mine vocabulary")
@@ -180,7 +181,7 @@ VocabBuildWindow() {
     status := g.AddText("x18 y244 w674 h23", "")
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning"])
     list.ModifyCol(1, 240), list.ModifyCol(2, 405)
-    listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 BackgroundDCE3EF", "")
+    listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 Background" windowBackground, "")
     exampleLabel := g.AddText("x18 y449 w365", "Example in context")
     newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
     toggleExample := g.AddButton("x534 y442 w158 h27 Disabled", "Use original")
@@ -191,7 +192,7 @@ VocabBuildWindow() {
     } else {
         example := g.AddEdit("x18 y471 w674 h65 ReadOnly Wrap VScroll", "")
     }
-    translationSplitter := g.AddText("x18 y538 w674 h12 Center +0x100 BackgroundDCE3EF", "")
+    translationSplitter := g.AddText("x18 y538 w674 h12 Center +0x100 Background" windowBackground, "")
     translationLabel := g.AddText("x18 y551 w674 h19", "Sentence translation")
     translation := g.AddEdit("x18 y570 w674 h100 ReadOnly Wrap VScroll", "")
     add := g.AddButton("x18 y586 w158 h32 Disabled", "+ Add selected")
@@ -315,18 +316,18 @@ VocabApplyLayout(w, width, height, panes := unset) {
         w["list"].ModifyCol(1, first), w["list"].ModifyCol(2, usable - first)
         layout["columnWidth"] := contentW
     }
-    split1 := listY + panes[1] + 3
+    split1 := listY + panes[1]
     VocabMove(w, "listSplitter", margin, split1, contentW, 12)
-    headerY := split1 + 14
+    headerY := split1 + 17
     toggleX := width - margin - 158, newX := toggleX - 6 - 140
     VocabMove(w, "exampleLabel", margin, headerY + 5, newX - margin - 8, 23)
     VocabMove(w, "newExample", newX, headerY, 140, 27)
     VocabMove(w, "toggleExample", toggleX, headerY, 158, 27)
     exampleY := headerY + 30
     VocabMove(w, "example", margin, exampleY, contentW, panes[2])
-    split2 := exampleY + panes[2] + 3
+    split2 := exampleY + panes[2]
     VocabMove(w, "translationSplitter", margin, split2, contentW, 12)
-    translationLabelY := split2 + 14
+    translationLabelY := split2 + 17
     VocabMove(w, "translationLabel", margin, translationLabelY, contentW, 19)
     VocabMove(w, "translation", margin, translationLabelY + 20, contentW, panes[3])
     bottomY := height - 40
