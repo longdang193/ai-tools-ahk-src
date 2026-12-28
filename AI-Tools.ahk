@@ -160,8 +160,8 @@ CreateFirstRunSettings(settingsFile, templateFile, apiKey, defaultMode, apiKeyFi
             FileDelete(setupTempFile)
     }
 }
-global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "", "mine_hotkey", "")
-global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu, "mine_hotkey", VocabMine)
+global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "", "mine_hotkey", "", "cancel_hotkey", "")
+global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu, "mine_hotkey", VocabMine, "cancel_hotkey", CancelActiveRequest)
 
 OnExit(HandleApplicationExit)
 SetHotkeySyncCallback(SyncApplicationHotkeys)
@@ -191,10 +191,10 @@ ApplyInitialHotkeys() {
     global _registeredHotkeys, _hotkeyHandlers, MSGBOX_ERROR
     for hkName, handler in _hotkeyHandlers {
         try {
-            hkVal := hkName = "mine_hotkey" ? GetActiveConfigSnapshot()["hotkeys"]["mine_hotkey"] : Trim(String(GetSetting("settings", hkName, "")))
+            hkVal := (hkName = "mine_hotkey" || hkName = "cancel_hotkey") ? GetActiveConfigSnapshot()["hotkeys"][hkName] : Trim(String(GetSetting("settings", hkName, "")))
             if (hkVal != "") {
                 try {
-                    HotKey(hkVal, handler, "On")
+                    SetApplicationHotkey(hkName, hkVal, handler, true)
                     _registeredHotkeys[hkName] := hkVal
                 } catch as e {
                     MsgBox("Error setting " hkName " '" hkVal "': " e.Message, , MSGBOX_ERROR)
@@ -204,6 +204,20 @@ ApplyInitialHotkeys() {
             MsgBox("Error reading " hkName " setting: " e.Message, , MSGBOX_ERROR)
         }
     }
+}
+
+SetApplicationHotkey(name, key, handler, enabled) {
+    ; Only capture the global cancel chord while a request can actually be cancelled.
+    if name = "cancel_hotkey"
+        HotIf(CanCancelActiveRequest)
+    else
+        HotIf()
+    try {
+        if enabled
+            Hotkey(key, handler, "On")
+        else
+            Hotkey(key, "Off")
+    } finally HotIf()
 }
 
 SyncApplicationHotkeys(candidateHotkeys) {
@@ -216,7 +230,7 @@ SyncApplicationHotkeys(candidateHotkeys) {
             oldKey := _registeredHotkeys.Get(hkName, "")
             newKey := Trim(String(candidateHotkeys.Get(hkName, "")))
             if (oldKey != "" && StrLower(oldKey) != StrLower(newKey)) {
-                try HotKey(oldKey, "Off")
+                try SetApplicationHotkey(hkName, oldKey, handler, false)
                 disabledOld.Push(Map("name", hkName, "key", oldKey, "handler", handler))
             }
         }
@@ -225,8 +239,8 @@ SyncApplicationHotkeys(candidateHotkeys) {
             oldKey := _registeredHotkeys.Get(hkName, "")
             newKey := Trim(String(candidateHotkeys.Get(hkName, "")))
             if (newKey != "" && (StrLower(oldKey) != StrLower(newKey))) {
-                HotKey(newKey, handler, "On")
-                enabledNew.Push(Map("name", hkName, "key", newKey))
+                SetApplicationHotkey(hkName, newKey, handler, true)
+                enabledNew.Push(Map("name", hkName, "key", newKey, "handler", handler))
             }
         }
 
@@ -235,10 +249,10 @@ SyncApplicationHotkeys(candidateHotkeys) {
         return Map("ok", true)
     } catch as e {
         for _, item in enabledNew {
-            try HotKey(item["key"], "Off")
+            try SetApplicationHotkey(item["name"], item["key"], item["handler"], false)
         }
         for _, item in disabledOld {
-            try HotKey(item["key"], item["handler"], "On")
+            try SetApplicationHotkey(item["name"], item["key"], item["handler"], true)
         }
         return Map("ok", false, "error", "Invalid hotkey configuration: " e.Message)
     }

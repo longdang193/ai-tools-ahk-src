@@ -1,7 +1,7 @@
 // Disposable loopback fixture: never calls a real AI service or Anki.
 const http = require("node:http");
 const fs = require("node:fs");
-const stats = { ai: 0, adds: 0, fields: null, dense: 0 };
+const stats = { ai: 0, adds: 0, fields: null, dense: 0, words: [], failWord: "" };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", chunk => body += chunk);
@@ -9,7 +9,7 @@ const server = http.createServer((req, res) => {
     try {
       const input = JSON.parse(body);
       let result;
-      if (req.url === "/v1/chat/completions") {
+      if (req.url.startsWith("/v1/chat/completions")) {
         stats.ai++;
         if (req.headers.authorization !== "Bearer test-only-key") throw new Error("Missing mock credential");
         if (input.max_tokens !== 3000) throw new Error("Mining token budget was not applied");
@@ -46,21 +46,31 @@ const server = http.createServer((req, res) => {
         let value;
         if (action === "modelFieldNames") value = ["Word", "Meaning", "Example", "Translation", "Audio"];
         else if (action === "canAddNotesWithErrorDetail") {
-          if (stats.adds) value = [{canAdd: false, error: "Duplicate"}];
+          const word = params.notes[0].fields.Word;
+          if (stats.words.includes(word) || word === "selbst gebaut") value = [{canAdd: false, error: "Duplicate"}];
           else value = [{canAdd: true, error: null}];
         } else if (action === "addNote") {
           const note = params.note;
-          if (Object.keys(note.fields).length !== 4 || !note.fields.Example.includes('<b data-vocab-capture="1">Zweifel hatte</b>') || note.fields.Audio !== undefined)
+          if (Object.keys(note.fields).length !== 4 || !note.fields.Example.includes('<b data-vocab-capture="1">') || note.fields.Audio !== undefined)
             throw new Error("Unexpected field mapping");
+          if (note.fields.Word === stats.failWord) throw new Error("Simulated ambiguous add failure");
           stats.adds++;
+          stats.words.push(note.fields.Word);
           stats.fields = note.fields;
-          value = 123456;
+          value = 123455 + stats.adds;
+        } else if (action === "testSetFail") {
+          stats.failWord = params.word; value = true;
         } else if (action === "testStats") value = stats;
         else throw new Error("Unknown mock action");
         result = {result: value, error: null};
       }
-      res.writeHead(200, {"Content-Type": "application/json"});
-      res.end(JSON.stringify(result));
+      const respond = () => {
+        if (res.destroyed) return;
+        res.writeHead(200, {"Content-Type": "application/json"});
+        res.end(JSON.stringify(result));
+      };
+      if (req.url.includes("slow=1") || (req.url.startsWith("/v1/chat/completions") && body.includes("Cancel fixture"))) setTimeout(respond, 2500);
+      else respond();
     } catch (error) {
       res.writeHead(500, {"Content-Type": "application/json"});
       res.end(JSON.stringify({error: error.message}));

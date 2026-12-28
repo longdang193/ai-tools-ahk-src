@@ -28,12 +28,19 @@ MSGBOX_ERROR := 16
 MIN_TEXT_LENGTH := 1
 MAX_TEXT_LENGTH := 16000
 checks := 0
+exitCode := 0
 try {
     FileAppend("[settings]`ndefault_mode=mode_mock`nmenu_hotkey=^+k`n[mode_mock]`nmodel=mock`nendpoint=http://127.0.0.1:1/v1/chat/completions`n[popup_menu]`n", SETTINGS_FILE, "UTF-8")
     snapshot := BuildConfigSnapshot(SETTINGS_FILE)
     Check("default hotkey", snapshot["hotkeys"]["mine_hotkey"], "^!m")
+    Check("default cancel shortcut", snapshot["hotkeys"]["cancel_hotkey"], "^!Escape")
+    Check("idle cancellation disabled", CanCancelActiveRequest(), false)
+    Check("human-readable cancel shortcut", FormatCancellationHotkey("^!Escape"), "Ctrl+Alt+Esc")
+    Check("normalized Escape alias", NormalizeMineHotkey("!^Esc"), NormalizeMineHotkey("^!Escape"))
     FileAppend("`n[settings]`nhotkey_1=!^m`nhotkey_1_prompt=prompt_test`n[prompt_test]`nprompt=test`n", SETTINGS_FILE, "UTF-8")
     Check("preserve existing alias shortcut", BuildConfigSnapshot(SETTINGS_FILE)["hotkeys"]["mine_hotkey"], "")
+    FileAppend("[settings]" Chr(10) "hotkey_2=!^Esc" Chr(10), SETTINGS_FILE, "UTF-8")
+    Check("cancel shortcut preserves existing alias", BuildConfigSnapshot(SETTINGS_FILE)["hotkeys"]["cancel_hotkey"], "")
     sentence := "Obwohl ich anfangs Zweifel hatte, stellte sich die Entscheidung im Nachhinein als richtig heraus."
     capture := VocabSentenceAt("Vorher. Obwohl ich anfangs ", "Zweifel", " hatte, stellte sich die Entscheidung im Nachhinein als richtig heraus. Danach.", true, true)
     Check("recover exact sentence", capture["sentence"], sentence)
@@ -59,6 +66,8 @@ try {
     Check("substring not a word", VocabResolveSpans("Vorfall", [Map("text", "fall")]).Length, 0)
     Check("unsafe markup escaped", VocabExampleHtml(Map("example", "<a>& gut", "ranges", [Map("start", 6, "length", 3)])), '&lt;a&gt;&amp; <b data-vocab-capture="1">gut</b>')
     Check("literal boolean strings", VocabJson(["true", "false"]), '["true","false"]')
+    unicodeFixture := "Gefährt – tiếng Việt 日本語 " Chr(0x1F600)
+    Check("explicit UTF-8 bytes round trip multilingual text", VocabReadUtf8Body(VocabUtf8Body(unicodeFixture)), unicodeFixture)
     raw["entries"][1]["example"] := "Wrong sentence."
     ExpectError("reject changed sentence", (*) => VocabParseReply(VocabJson(raw), sentence))
     raw["entries"][1]["example"] := sentence
@@ -156,14 +165,14 @@ try {
     FileAppend("PASS " checks " vocabulary checks`n", "*")
 } catch as e {
     FileAppend("FAIL: " e.Message " line " e.Line "`n" e.Stack "`n", "**")
-    ExitApp(1)
+    exitCode := 1
 } finally {
     for _, path in [SETTINGS_FILE, stateFile, DEBUG_LOG_FILE] {
         if FileExist(path)
             try FileDelete(path)
     }
 }
-ExitApp(0)
+ExitApp(exitCode)
 
 Check(name, actual, expected) {
     global checks

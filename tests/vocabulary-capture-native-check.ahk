@@ -18,8 +18,11 @@ if A_Args.Length && A_Args[1] = "fixture" {
 path := A_Temp "\vocab-uia-fixture-" A_TickCount ".txt"
 pid := 0
 appPid := 0
+serverPid := 0
+portPath := path ".port"
 settingsPath := A_ScriptDir "\..\settings.ini"
 createdSettings := false
+exitCode := 0
 try {
     Run('"' A_AhkPath '" /ErrorStdOut "' A_ScriptFullPath '" fixture "' path '"', , , &pid)
     start := A_TickCount
@@ -45,7 +48,15 @@ try {
     if A_Args.Length && A_Args[1] = "--entrypoint" {
         if FileExist(settingsPath)
             throw Error("Entrypoint test requires an isolated checkout with no settings.ini")
-        FileAppend("[settings]`ndefault_mode=mode_fixture`nconfirm_before_send=true`nmine_hotkey=^!+F12`nmenu_hotkey=^!+F11`n[mode_fixture]`nendpoint=http://127.0.0.1:1`napi_key=fixture`nmodel=fixture`n[popup_menu]`n", settingsPath, "UTF-8-RAW")
+        Run('node "' A_ScriptDir '\vocabulary-capture-mock.js" "' portPath '"', , "Hide", &serverPid)
+        started := A_TickCount
+        while !FileExist(portPath) {
+            if A_TickCount - started > 5000
+                throw Error("Scratch delayed mock server did not start.")
+            Sleep(25)
+        }
+        endpoint := "http://127.0.0.1:" Trim(FileRead(portPath)) "/v1/chat/completions?slow=1"
+        FileAppend("[settings]`ndefault_mode=mode_fixture`nconfirm_before_send=true`nmine_hotkey=^!+F12`nmenu_hotkey=^!+F11`ncancel_hotkey=^!+F10`n[mode_fixture]`nendpoint=" endpoint "`napi_key=test-only-key`nmodel=fixture`n[popup_menu]`n", settingsPath, "UTF-8-RAW")
         createdSettings := true
         Run('"' A_AhkPath '" /ErrorStdOut "' A_ScriptDir '\..\AI-Tools.ahk"', , "Hide", &appPid)
         Sleep(600)
@@ -60,13 +71,49 @@ try {
         if !InStr(WinGetText("ahk_id " popup), expected)
             throw Error("Production shortcut did not recover exact sentence.")
         FileAppend("PASS production global hotkey and popup full-sentence capture`n", "*")
+        generate := 0
+        for _, ctrl in WinGetControlsHwnd("ahk_id " popup) {
+            if ControlGetText(ctrl) = "Generate" {
+                generate := ctrl
+                break
+            }
+        }
+        if !generate
+            throw Error("Native Generate button not found.")
+        PostMessage(0xF5, 0, 0, generate)
+        started := A_TickCount
+        while !InStr(WinGetText("ahk_id " popup), "Generating vocabulary") {
+            if A_TickCount - started > 1500
+                throw Error("Delayed provider did not enter generating state.")
+            Sleep(25)
+        }
+        ; Test global cancellation while the synthetic source window has focus.
+        WinActivate("ahk_id " hwnd)
+        if !WinWaitActive("ahk_id " hwnd, , 1)
+            throw Error("Refusing to inject shortcut without scratch foreground.")
+        Sleep(100)
+        SendLevel(1)
+        SendEvent("^!+{F10}")
+        SendLevel(0)
+        started := A_TickCount
+        while !InStr(WinGetText("ahk_id " popup), "Request cancelled") {
+            if A_TickCount - started > 2000
+                throw Error("Global cancellation shortcut did not stop the request.")
+            Sleep(25)
+        }
+        FileAppend("PASS production global cancellation shortcut, source foreground `n", "*")
+
     }
 } catch as e {
     FileAppend("FAIL: " e.Message "`n" e.Stack "`n", "**")
-    ExitApp(1)
+    exitCode := 1
 } finally {
     if appPid
         try ProcessClose(appPid)
+    if serverPid
+        try ProcessClose(serverPid)
+    if FileExist(portPath)
+        try FileDelete(portPath)
     if createdSettings && FileExist(settingsPath)
         try FileDelete(settingsPath)
     if pid
@@ -74,4 +121,4 @@ try {
     if FileExist(path)
         try FileDelete(path)
 }
-ExitApp(0)
+ExitApp(exitCode)

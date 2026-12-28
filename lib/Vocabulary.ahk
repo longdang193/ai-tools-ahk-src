@@ -125,9 +125,9 @@ VocabBuildWindow() {
     request := g.AddEdit("x282 y204 w254 h30", "")
     enrich := g.AddButton("x544 y202 w148 h33", "+ Add expression")
     status := g.AddText("x18 y244 w674 h23", "")
-    list := g.AddListView("x18 y274 w674 h166 -Multi", ["Word / phrase", "Meaning"])
+    list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning"])
     list.ModifyCol(1, 240), list.ModifyCol(2, 405)
-    g.AddText("x18 y449 w670", "Example in context")
+    exampleLabel := g.AddText("x18 y449 w670", "Example in context")
     module := DllCall("LoadLibrary", "str", "Msftedit.dll", "ptr")
     if module {
         example := g.AddCustom("x18 y471 w674 h65 ClassRICHEDIT50W +0x800 +0x4 +0x200000 +0x100000")
@@ -136,17 +136,19 @@ VocabBuildWindow() {
         example := g.AddEdit("x18 y471 w674 h65 ReadOnly", "")
     }
     translation := g.AddEdit("x18 y541 w674 h39 ReadOnly Wrap", "")
-    add := g.AddButton("x18 y586 w158 h32", "+ Add to Anki")
-    cancel := g.AddButton("x508 y586 w88 h32", "Cancel AI")
+    add := g.AddButton("x18 y586 w158 h32 Disabled", "+ Add selected")
+    selectAll := g.AddButton("x184 y586 w100 h32 Disabled", "Select all")
+    cancel := g.AddButton("x508 y586 w88 h32 Disabled", "Cancel AI")
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
-        "list", list, "example", example, "rich", !!module, "translation", translation, "add", add,
+        "list", list, "example", example, "exampleLabel", exampleLabel, "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
     add.OnEvent("Click", VocabAddSelected)
+    selectAll.OnEvent("Click", (*) => VocabSelectAll())
     list.OnEvent("ItemSelect", (*) => VocabShowDetails())
     list.OnEvent("Click", (*) => VocabShowDetails())
     settings.OnEvent("Click", VocabSettings)
@@ -154,7 +156,7 @@ VocabBuildWindow() {
     cancel.OnEvent("Click", (*) => VocabCancel())
     close.OnEvent("Click", (*) => g.Hide())
     g.OnEvent("Close", (*) => (g.Hide(), 1))
-    g.OnEvent("Escape", (*) => g.Hide())
+    g.OnEvent("Escape", (*) => VocabEscape(g))
     return w
 }
 
@@ -186,20 +188,48 @@ VocabRenderRows() {
     VocabShowDetails()
 }
 
-VocabShowDetails() {
-    global _vocabWindow
+VocabSelectedIndices(w) {
+    selected := []
+    index := 0
+    while (index := w["list"].GetNext(index)) {
+        if index <= w["rows"].Length
+            selected.Push(index)
+    }
+    return selected
+}
+
+VocabSelectAll() {
+    global _vocabWindow, _vocabBusy
+    if _vocabBusy
+        return
     w := _vocabWindow
-    index := w["list"].GetNext()
-    if index < 1 || index > w["rows"].Length {
+    w["list"].Modify(0, "Select")
+    VocabShowDetails()
+}
+
+VocabShowDetails() {
+    global _vocabWindow, _vocabBusy
+    w := _vocabWindow
+    indices := VocabSelectedIndices(w)
+    w["selectAll"].Enabled := w["rows"].Length > 0 && !_vocabBusy
+    w["add"].Enabled := indices.Length > 0 && !_vocabBusy
+    w["add"].Text := indices.Length ? "+ Add " indices.Length " to Anki" : "+ Add selected"
+    if !indices.Length {
+        w["exampleLabel"].Text := "Example in context"
         VocabSetExample(w, Map("example", "", "ranges", []))
         w["translation"].Value := ""
-        w["add"].Enabled := false
         return
     }
-    entry := w["rows"][index]
+    entryIndex := indices[1]
+    focused := w["list"].GetNext(0, "F")
+    for _, candidate in indices {
+        if candidate = focused
+            entryIndex := candidate
+    }
+    entry := w["rows"][entryIndex]
+    w["exampleLabel"].Text := indices.Length > 1 ? "Example in context (preview of " indices.Length " selected)" : "Example in context"
     VocabSetExample(w, entry)
     w["translation"].Value := entry["translation"]
-    w["add"].Enabled := true
 }
 
 VocabSetExample(w, entry) {
@@ -258,15 +288,17 @@ VocabGenerate(manual, forceRefresh := false) {
     _requestMetrics := ""
     w["status"].Text := forceRefresh ? "Regenerating vocabulary…" : "Generating vocabulary…"
     w["pending"] := true
+    w["cancel"].Enabled := true
     try {
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),
-            VocabResult.Bind(w, source, requested, key, manual))
+            VocabResult.Bind(w, source, requested, key, manual), VocabRequestCancelled.Bind(w))
     } catch as e {
         w["status"].Text := "Unable to generate: " e.Message
         w["pending"] := false
     } finally {
         if !IsObject(_activeRequestContext) {
             FinalizeRequest("aborted")
+            w["cancel"].Enabled := false
             if w.Get("pending", false) {
                 w["pending"] := false
                 w["status"].Text := "Generation could not start. Check AI settings."
@@ -284,6 +316,7 @@ VocabCheckGeneration() {
     SetTimer(VocabCheckGeneration, 0)
     if IsObject(_vocabWindow) && _vocabWindow.Get("pending", false) {
         _vocabWindow["pending"] := false
+        _vocabWindow["cancel"].Enabled := false
         _vocabWindow["status"].Text := "Generation ended without results. Try again."
     }
 }
@@ -291,6 +324,7 @@ VocabCheckGeneration() {
 VocabResult(w, source, requested, key, manual, text, truncated) {
     global _vocabCache
     w["pending"] := false
+    w["cancel"].Enabled := false
     try {
         if truncated
             throw Error("Provider output was truncated. Increase the mining token limit.")
@@ -332,6 +366,20 @@ VocabAcceptRows(w, entries, manual, source, cached := false) {
     VocabRenderRows()
 }
 
+VocabEscape(g) {
+    global _activeRequestContext
+    if CanCancelActiveRequest() && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
+        VocabCancel()
+    else
+        g.Hide()
+}
+
+VocabRequestCancelled(w) {
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    w["status"].Text := "Request cancelled. Previous results kept."
+}
+
 VocabCancel() {
     global _activeRequestContext
     if IsObject(_activeRequestContext) && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
@@ -346,43 +394,83 @@ VocabAddSelectedWith(caller) {
     global _vocabWindow, _vocabBusy
     if _vocabBusy || IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
-    w := _vocabWindow, index := w["list"].GetNext()
-    if !index || index > w["rows"].Length
+    w := _vocabWindow, selected := VocabSelectedIndices(w)
+    if !selected.Length
         return
     _vocabBusy := true
+    VocabShowDetails()
+    added := 0, skipped := 0, rejected := 0, uncertain := 0, pending := 0
+    batch := [], details := ""
     try {
-        state := VocabEnsureState(), entry := w["rows"][index]
-        if StrCompare(Trim(w["source"].Value), entry["example"], true) != 0
-            throw Error("Source changed. Generate vocabulary again.")
-        dest := VocabDestination(state)
-        row := VocabFindQueueRow(state, entry, dest)
-        if !IsObject(row) {
-            if state["queue"].Length >= 500
-                throw Error("Export list is full. Clear completed entries.")
-            row := Map("entry", entry, "destination", dest, "status", "pending")
-            state["queue"].Push(row)
-            try VocabSaveState(state)
-            catch as e {
-                state["queue"].Pop()
-                throw e
+        state := VocabEnsureState(), dest := VocabDestination(state)
+        source := Trim(w["source"].Value)
+        ; Snapshot exactly the highlighted entries, not the entire list.
+        for _, index in selected {
+            if StrCompare(source, w["rows"][index]["example"], true) != 0
+                throw Error("Source changed. Generate vocabulary again.")
+        }
+        originalQueue := state["queue"].Clone()
+        try {
+            for _, index in selected {
+                entry := w["rows"][index]
+                row := VocabFindQueueRow(state, entry, dest)
+                if !IsObject(row) {
+                    if state["queue"].Length >= 500
+                        throw Error("Export list is full. Clear completed entries.")
+                    row := Map("entry", entry, "destination", dest, "status", "pending")
+                    state["queue"].Push(row)
+                }
+                if row["status"] = "added"
+                    skipped++
+                else if row["status"] != "pending"
+                    uncertain++
+                else
+                    batch.Push(row)
+            }
+            ; Persist every new pending row once before the first Anki mutation.
+            if originalQueue.Length != state["queue"].Length
+                VocabSaveState(state)
+        } catch as e {
+            state["queue"] := originalQueue
+            throw e
+        }
+        for index, row in batch {
+            w["status"].Text := "Adding " index "/" batch.Length " to Anki..."
+            try {
+                if VocabExportEntry(state, row, caller)
+                    added++
+            } catch VocabExportRejected as e {
+                ; Explicit per-note duplicate/invalid preflight: continue with
+                ; other selected rows, keeping the rejected item in the export list.
+                rejected++
+                details := e.Message
+            } catch as e {
+                ; Transport, persistence or uncertain outcome: stop this batch.
+                ; Remaining selected entries are already durably queued.
+                details := e.Message
+                if row["status"] = "uncertain"
+                    uncertain++
+                else
+                    pending++
+                pending += batch.Length - index
+                break
             }
         }
-        if row["status"] = "added" {
-            w["status"].Text := "Already added to Anki."
-            return
-        }
-        if row["status"] != "pending" {
-            w["status"].Text := "Export uncertain. Check Anki before retrying."
-            return
-        }
-        w["status"].Text := "Adding to Anki…"
-        VocabExportEntry(state, row, caller)
-        w["status"].Text := "Added to " dest["deck"] "."
+        w["status"].Text := added " added"
+            . (skipped ? ", " skipped " already added" : "")
+            . (rejected ? ", " rejected " rejected" : "")
+            . (uncertain ? ", " uncertain " uncertain" : "")
+            . (pending ? ", " pending " pending" : "")
+            . ((rejected || uncertain || pending) ? " - see Export list" : " to Anki.")
+        if details != "" && (pending || uncertain)
+            w["status"].Text .= ": " SubStr(details, 1, 120)
     } catch as e {
         w["status"].Text := "Not confirmed added: " e.Message
-        if !IsObject(row ?? "")
-            MsgBox(e.Message, "Vocabulary Capture")
-    } finally _vocabBusy := false
+        MsgBox(e.Message, "Vocabulary Capture")
+    } finally {
+        _vocabBusy := false
+        VocabShowDetails()
+    }
 }
 
 VocabSettings(*) {
@@ -548,17 +636,22 @@ VocabRetryQueue(state, list, status) {
     if _vocabBusy || IsRequestOrCaptureBusy()
         return
     _vocabBusy := true
-    count := 0
+    count := 0, rejected := 0, attempted := 0
     try {
         for _, row in state["queue"] {
             if row["status"] != "pending"
                 continue
-            VocabExportEntry(state, row)
-            count++
-            if count >= 20
+            attempted++
+            try {
+                if VocabExportEntry(state, row)
+                    count++
+            } catch VocabExportRejected {
+                rejected++
+            }
+            if attempted >= 20
                 break
         }
-        status.Text := count " pending entries exported." (count >= 20 ? " Click again for remaining entries." : "")
+        status.Text := count " pending entries exported, " rejected " rejected." (attempted >= 20 ? " Click again for remaining entries." : "")
     } catch as e
         status.Text := count " exported; stopped: " e.Message
     finally {

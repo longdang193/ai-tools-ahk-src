@@ -32,6 +32,8 @@ hotkey_2        =
 menu_hotkey     = ^+k
 ; Vocabulary Capture (blank disables the shortcut; menu still available)
 mine_hotkey     = ^!m
+; Cancel a running AI request globally (inactive while idle; blank disables)
+cancel_hotkey   = ^!Escape
  
 ;------------------------------------------------------------------------------
 ; Misc. Settings

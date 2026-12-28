@@ -31,6 +31,7 @@ MIN_TEXT_LENGTH := 1
 MAX_TEXT_LENGTH := 16000
 checks := 0
 pid := 0
+exitCode := 0
 try {
     Run('node "' A_ScriptDir '\vocabulary-capture-mock.js" "' portFile '"', , "Hide", &pid)
     start := A_TickCount
@@ -110,6 +111,67 @@ try {
     Check("failure did not overwrite valid cache", w["list"].GetCount(), 4)
     Check("post-failure cache hit", VocabAnkiRequest(endpoint, "testStats")["dense"], 3)
 
+    ; Select non-contiguous rows 2, 3 and 4; row 3 is explicitly rejected.
+    w["list"].Modify(0, "-Select")
+    w["list"].Modify(2, "Select Focus")
+    w["list"].Modify(3, "Select")
+    w["list"].Modify(4, "Select")
+    VocabShowDetails()
+    Check("multiple rows actually selected", VocabSelectedIndices(w).Length, 3)
+    Check("button identifies selection count", w["add"].Text, "+ Add 3 to Anki")
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("only two accepted selected entries exported", stats["adds"], 3)
+    Check("selected noun 2 exported", stats["words"][2], "das Gefährt")
+    Check("continue after rejected row 3", stats["words"][3], "das Dorffest")
+    Check("unselected idiom not exported", InStr(VocabJson(stats["words"]), "alle Blicke") = 0, true)
+    Check("batch rejection reported", InStr(w["status"].Text, "1 rejected") > 0, true)
+    Check("rejected row retained pending", VocabLoadState()["queue"][3]["status"], "pending")
+    PostMessage(0xF5, 0, 0, w["selectAll"].Hwnd)
+    Sleep(100)
+    Check("native Select all button selects four", VocabSelectedIndices(w).Length, 4)
+    Check("button reflects Select all", w["add"].Text, "+ Add 4 to Anki")
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("select all adds only previously unadded accepted entry", stats["adds"], 4)
+    Check("unselected idiom now explicitly selected", stats["words"][4], "alle Blicke auf sich ziehen")
+    Check("already-added count reported", InStr(w["status"].Text, "2 already added") > 0, true)
+
+    ; Persist every selected row before a possibly ambiguous add. Stop after the uncertain write.
+    batchSource := "Der Fluss ist tief und das Ufer steil."
+    w["source"].Value := batchSource
+    w["rows"] := []
+    for _, pair in [["der Fluss", "Fluss"], ["tief", "tief"], ["das Ufer", "Ufer"]] {
+        w["rows"].Push(Map("expression", pair[1], "meaning", pair[1], "example", batchSource, "translation", "The river is deep and the bank steep.",
+            "ranges", VocabResolveSpans(batchSource, [Map("text", pair[2])])))
+    }
+    VocabRenderRows()
+    VocabSelectAll()
+    VocabAnkiRequest(endpoint, "testSetFail", Map("word", "tief"))
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("one added before failure", stats["adds"], 5)
+    Check("last selected not attempted after failure", InStr(VocabJson(stats["words"]), "das Ufer") = 0, true)
+    queue := VocabLoadState()["queue"]
+    Check("first row retained added", queue[6]["status"], "added")
+    Check("failed write retained uncertain", queue[7]["status"], "uncertain")
+    Check("remaining selected persisted pending", queue[8]["status"], "pending")
+    Check("summary reports uncertainty", InStr(w["status"].Text, "1 uncertain") > 0, true)
+
+    ; A delayed provider response is cancelled through the actual native button.
+    w["source"].Value := "Cancel fixture is intentionally delayed."
+    VocabInvalidateSource()
+    VocabGenerate(false)
+    Check("provider request active", CanCancelActiveRequest(), true)
+    PostMessage(0xF5, 0, 0, w["cancel"].Hwnd)
+    Sleep(150)
+    WaitResult()
+    Check("cancel button releases request guard", _running, false)
+    Check("cancel no longer active", CanCancelActiveRequest(), false)
+    Check("cancel status shown in popup", InStr(w["status"].Text, "Request cancelled") > 0, true)
+    Check("cancel tooltip cleared", _waitTooltipActive, false)
+    Check("no late cancelled results", w["list"].GetCount(), 0)
+
     w["source"].Value := "A different sentence."
     VocabInvalidateSource()
     Check("changed source clears stale rows", w["list"].GetCount(), 0)
@@ -118,7 +180,7 @@ try {
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {
     FileAppend("FAIL: " e.Message "`n" e.Stack "`n", "**")
-    ExitApp(1)
+    exitCode := 1
 } finally {
     if pid
         try ProcessClose(pid)
@@ -128,7 +190,7 @@ try {
     }
     try DirDelete(root)
 }
-ExitApp(0)
+ExitApp(exitCode)
 
 Check(name, actual, expected) {
     global checks

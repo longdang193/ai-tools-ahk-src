@@ -1,4 +1,4 @@
-; API.ahk - OpenAI/Azure API client
+﻿; API.ahk - OpenAI/Azure API client
 ; Part of ai-tools-ahk - https://github.com/ecornell/ai-tools-ahk
 
 ;# Globals (shared with main script)
@@ -196,7 +196,7 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 }
 
 ;# Prepare and dispatch one asynchronous API request
-CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset) {
+CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset) {
     global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
     prepareStart := A_TickCount
     try {
@@ -267,6 +267,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
     context := Map(
         "mode", mode,
         "resultHandler", IsSet(resultHandler) ? resultHandler : "",
+        "cancelHandler", IsSet(cancelHandler) ? cancelHandler : "",
         "promptName", promptName,
         "input", input,
         "apiInput", input,
@@ -326,9 +327,14 @@ BeginRequestAttempt(context) {
             req.SetRequestHeader(headerName, headerValue)
         remaining := context["deadlineTick"] - A_TickCount
         req.SetTimeouts(Min(HTTP_RESOLVE_TIMEOUT, remaining), Min(context["connectTimeout"] * 1000, remaining), Min(context["sendTimeout"] * 1000, remaining), Min(context["timeout"] * 1000, remaining))
+        ; A hotkey could interrupt preparation or async send. Never arm a stale timer.
+        if context["terminal"] || _activeRequestContext != context
+            return
         context["request"] := req
         context["sendStarted"] := true
         req.send(context["bodyJson"] "")
+        if context["terminal"] || _activeRequestContext != context
+            return
         context["pollCallback"] := (*) => PollAPIRequest(context)
         SetTimer(context["pollCallback"], 50)
     } catch as e {
@@ -429,19 +435,28 @@ CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRe
         }
     } else {
         if (errorMessage == "Request cancelled.") {
-            ToolTip("Request cancelled.")
-            SetTimer(() => ToolTip(), -GetTooltipClearDelayMs())
-
+            FinalizeRequest("cancelled")
+            callback := context.Get("cancelHandler", "")
+            if IsObject(callback)
+                try callback.Call()
+            ; Separate tooltip ID so the old dismissal cannot erase a new request.
+            ToolTip("Request cancelled.", , , 2)
+            SetTimer(() => ToolTip(, , , 2), -GetTooltipClearDelayMs())
         } else {
             MsgBox "Error: " errorMessage, , GetMsgBoxErrorOption()
+            FinalizeRequest("error")
         }
-        FinalizeRequest(errorMessage == "Request cancelled." ? "cancelled" : "error")
     }
+}
+
+CanCancelActiveRequest(*) {
+    global _activeRequestContext
+    return IsObject(_activeRequestContext) && !_activeRequestContext.Get("terminal", true)
 }
 
 CancelActiveRequest(*) {
     global _activeRequestContext
-    if IsObject(_activeRequestContext)
+    if CanCancelActiveRequest()
         CompleteAPIRequest(_activeRequestContext, "Request cancelled.", "", 0, true)
 }
 

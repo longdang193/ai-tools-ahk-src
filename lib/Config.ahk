@@ -250,7 +250,8 @@ BuildConfigSnapshot(filePath, strictValidation := true) {
         "hotkey_2", values.Has("settings.hotkey_2") ? Trim(String(values["settings.hotkey_2"])) : "",
         "menu_hotkey", values.Has("settings.menu_hotkey") ? Trim(String(values["settings.menu_hotkey"])) : "",
         "hotkey_1_prompt", values.Has("settings.hotkey_1_prompt") ? Trim(String(values["settings.hotkey_1_prompt"])) : "",
-        "mine_hotkey", values.Has("settings.mine_hotkey") ? Trim(String(values["settings.mine_hotkey"])) : "^!m"
+        "mine_hotkey", values.Has("settings.mine_hotkey") ? Trim(String(values["settings.mine_hotkey"])) : "^!m",
+        "cancel_hotkey", values.Has("settings.cancel_hotkey") ? Trim(String(values["settings.cancel_hotkey"])) : "^!Escape"
     )
 
     ; Never replace an existing shortcut on upgrade, including modifier-order aliases.
@@ -258,6 +259,14 @@ BuildConfigSnapshot(filePath, strictValidation := true) {
         if hotkeys["mine_hotkey"] != "" && NormalizeMineHotkey(hotkeys[name]) = NormalizeMineHotkey(hotkeys["mine_hotkey"]) {
             diagnostics.Push("Vocabulary Capture shortcut conflicts with " name "; use Mine vocabulary in the menu instead.")
             hotkeys["mine_hotkey"] := ""
+        }
+    }
+
+    ; The new cancellation shortcut must not replace any existing binding.
+    for _, name in ["hotkey_1", "hotkey_2", "menu_hotkey", "mine_hotkey"] {
+        if hotkeys["cancel_hotkey"] != "" && NormalizeMineHotkey(hotkeys[name]) = NormalizeMineHotkey(hotkeys["cancel_hotkey"]) {
+            diagnostics.Push("Cancel request shortcut conflicts with " name "; use Cancel AI or the tray menu instead.")
+            hotkeys["cancel_hotkey"] := ""
         }
     }
 
@@ -554,5 +563,6 @@ NormalizeMineHotkey(key) {
         if InStr(m[1], symbol)
             normal .= symbol
     }
-    return normal m[2]
+    keyName := m[2] = "esc" ? "escape" : m[2]
+    return normal keyName
 }

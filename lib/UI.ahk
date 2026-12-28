@@ -339,10 +339,11 @@ DispatchPromptMenuSelection(promptName) {
 }
 
 IsRequestOrCaptureBusy() {
-    global _running, _captureActive, _popupMenuOpen
+    global _running, _captureActive, _popupMenuOpen, _vocabBusy
     return (IsSet(_running) && _running)
         || (IsSet(_captureActive) && _captureActive)
         || (IsSet(_popupMenuOpen) && _popupMenuOpen)
+        || (IsSet(_vocabBusy) && _vocabBusy)
 }
 
 ShowBusyTooltip(message := "Request already in progress. Please wait for it to complete.", hooks := "") {

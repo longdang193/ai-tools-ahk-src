@@ -252,17 +252,41 @@ VocabAnkiRequest(endpoint, action, params := unset) {
     req.Open("POST", endpoint, false)
     req.Option[6] := false ; prevent forwarding captured text to redirect destinations
     req.SetProxy(1) ; direct loopback; never use a configured external HTTP proxy
-    req.SetRequestHeader("Content-Type", "application/json")
-    req.Send(VocabJson(payload))
+    req.SetRequestHeader("Content-Type", "application/json; charset=utf-8")
+    ; WinHTTP's BSTR conversion can use the Windows ANSI code page. Explicit
+    ; UTF-8 bytes preserve German diacritics and all other Unicode vocabulary.
+    req.Send(VocabUtf8Body(VocabJson(payload)))
     if req.Status != 200
         throw Error("AnkiConnect HTTP " req.Status)
-    raw := req.ResponseText
+    raw := VocabReadUtf8Body(req.ResponseBody)
     response := Jxon_Load(&raw)
     if !(response is Map) || !response.Has("error") || !response.Has("result")
         throw Error("Invalid AnkiConnect response.")
     if response["error"] != ""
         throw Error(String(response["error"]))
     return response["result"]
+}
+
+VocabUtf8Body(text) {
+    length := StrPut(text, "UTF-8") - 1
+    buf := Buffer(length + 1)
+    StrPut(text, buf, "UTF-8")
+    bytes := ComObjArray(0x11, length)
+    if DllCall("oleaut32\SafeArrayAccessData", "ptr", ComObjValue(bytes), "ptr*", &ptr := 0, "int")
+        throw Error("Unable to allocate UTF-8 request body.")
+    try DllCall("RtlMoveMemory", "ptr", ptr, "ptr", buf.Ptr, "uptr", length)
+    finally DllCall("oleaut32\SafeArrayUnaccessData", "ptr", ComObjValue(bytes))
+    return bytes
+}
+
+VocabReadUtf8Body(bytes) {
+    length := bytes.MaxIndex() - bytes.MinIndex() + 1
+    if length <= 0 || length > 4000000
+        throw Error("Invalid AnkiConnect response length.")
+    if DllCall("oleaut32\SafeArrayAccessData", "ptr", ComObjValue(bytes), "ptr*", &ptr := 0, "int")
+        throw Error("Unable to read AnkiConnect UTF-8 response.")
+    try return StrGet(ptr, length, "UTF-8")
+    finally DllCall("oleaut32\SafeArrayUnaccessData", "ptr", ComObjValue(bytes))
 }
 
 VocabFindQueueRow(state, entry, dest) {
@@ -273,6 +297,9 @@ VocabFindQueueRow(state, entry, dest) {
             return row
     }
     return ""
+}
+
+class VocabExportRejected extends Error {
 }
 
 VocabExportEntry(state, row, caller := VocabAnki, saver := VocabSaveState) {
@@ -293,8 +320,10 @@ VocabExportEntry(state, row, caller := VocabAnki, saver := VocabSaveState) {
             throw Error("Anki field no longer exists: " name)
     }
     checks := caller.Call("canAddNotesWithErrorDetail", Map("notes", [note]))
-    if !(checks is Array) || checks.Length != 1 || !(checks[1] is Map) || !checks[1].Get("canAdd", false)
-        throw Error("Anki rejected this note (duplicate or invalid fields).")
+    if !(checks is Array) || checks.Length != 1 || !(checks[1] is Map) || !checks[1].Has("canAdd")
+        throw Error("Anki returned an invalid duplicate check.")
+    if !checks[1]["canAdd"]
+        throw VocabExportRejected("Anki rejected this note (duplicate or invalid fields).")
     row["status"] := "sending"
     try saver.Call(state)
     catch as e {

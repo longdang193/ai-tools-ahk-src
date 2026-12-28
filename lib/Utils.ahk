@@ -20,10 +20,11 @@ ShowWaitTooltip() {
     global _running, _startTime, _waitTooltipActive, WAIT_TOOLTIP_UPDATE_INTERVAL
 
     if (_running) {
+        ToolTip(, , , 2) ; dismiss a previous cancellation notice
         _waitTooltipActive := true
         SuppressNextWaitCursor(!IsWaitCursorEnabled())
         elapsedTime := (A_TickCount - _startTime) / 1000
-        ToolTip "Generating response... " Format("{:0.2f}", elapsedTime) "s"
+        ToolTip WaitTooltipText(elapsedTime)
         SetTimer UpdateWaitTooltip, WAIT_TOOLTIP_UPDATE_INTERVAL
     } else {
         ClearWaitTooltip()
@@ -36,10 +37,29 @@ UpdateWaitTooltip() {
 
     if (_running and _waitTooltipActive) {
         elapsedTime := (A_TickCount - _startTime) / 1000
-        ToolTip "Generating response... " Format("{:0.2f}", elapsedTime) "s"
+        ToolTip WaitTooltipText(elapsedTime)
     } else {
         ClearWaitTooltip()
     }
+}
+
+WaitTooltipText(elapsedTime) {
+    global _registeredHotkeys
+    key := IsSet(_registeredHotkeys) && IsObject(_registeredHotkeys) ? _registeredHotkeys.Get("cancel_hotkey", "") : ""
+    hint := key = "" ? "Tray menu: Cancel active request" : "Cancel: " FormatCancellationHotkey(key)
+    return "Generating response... " Format("{:0.2f}", elapsedTime) "s" . Chr(10) . hint
+}
+
+FormatCancellationHotkey(key) {
+    if !RegExMatch(key, "^([!^+#]*)([A-Za-z0-9]+)$", &parts)
+        return key
+    label := ""
+    for _, pair in [["^", "Ctrl+"], ["!", "Alt+"], ["+", "Shift+"], ["#", "Win+"]] {
+        if InStr(parts[1], pair[1])
+            label .= pair[2]
+    }
+    name := parts[2]
+    return label (StrLower(name) = "escape" ? "Esc" : StrLen(name) = 1 ? StrUpper(name) : name)
 }
 
 ;# Clear wait tooltip and stop timer
