@@ -1,7 +1,7 @@
 // Disposable loopback fixture: never calls a real AI service or Anki.
 const http = require("node:http");
 const fs = require("node:fs");
-const stats = { ai: 0, adds: 0, fields: null, dense: 0, ask: 0, words: [], failWord: "" };
+const stats = { ai: 0, adds: 0, fields: null, dense: 0, ask: 0, examples: 0, exampleMode: "", words: [], failWord: "" };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", chunk => body += chunk);
@@ -23,7 +23,39 @@ const server = http.createServer((req, res) => {
         const entries = context.requested
           ? [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("Zweifel", "doubts", ["Zweifel"])]
           : [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("sich herausstellen", "to turn out", ["stellte", "sich", "heraus"])];
-        if (context.mode === "ask") {
+        if (context.mode === "new_example") {
+          stats.examples++;
+          if (!context.expression || !context.meaning || !context.original_example || !message.includes("exactly one NEW"))
+            throw new Error("Missing per-entry alternative context");
+          let example, translation, spans;
+          switch (context.expression) {
+            case "Zweifel haben":
+              [example, translation, spans] = context.previous_example === "Ich hatte Zweifel an dem Plan."
+                ? ["Wir haben Zweifel an der Entscheidung.", "We have doubts about the decision.", ["haben Zweifel"]]
+                : ["Ich hatte Zweifel an dem Plan.", "I had doubts about the plan.", ["hatte", "Zweifel"]];
+              break;
+            case "sich herausstellen":
+              [example, translation, spans] = ["Am Ende stellte sich der Verdacht als falsch heraus.", "In the end the suspicion turned out to be false.", ["stellte", "sich", "heraus"]];
+              break;
+            case "Zweifel":
+              [example, translation, spans] = ["Seine Zweifel waren berechtigt.", "His doubts were justified.", ["Zweifel"]];
+              break;
+            case "In welche Richtung fährt dieser Zug?":
+              [example, translation, spans] = ["In welche Richtung fährt dieser Zug am Nachmittag?", "Which direction does this train go in the afternoon?", ["In welche Richtung fährt dieser Zug"]];
+              break;
+            case "Fährt dieser Zug nach ...?":
+              [example, translation, spans] = ["Fährt dieser Zug nach München?", "Does this train go to Munich?", ["Fährt dieser Zug nach"]];
+              break;
+            default: throw new Error("Unexpected new-example expression");
+          }
+          const generated = {
+            expression: stats.exampleMode === "wrong_expression" ? "unrelated" : context.expression,
+            example, translation, source_spans: spans.map(text => ({text, occurrence: 1}))
+          };
+          if (stats.exampleMode === "invalid_spans") generated.source_spans = [{text: "not in sentence"}];
+          if (stats.exampleMode === "repeat") generated.example = context.original_example;
+          result = {choices: [{message: {content: JSON.stringify(generated)}, finish_reason: "stop"}]};
+        } else if (context.mode === "ask") {
           if (context.source !== undefined || context.selected !== undefined || !context.question_or_situation || !message.includes("generated example"))
             throw new Error("Ask must send the question alone with generated-example guidance");
           stats.ask++;
@@ -71,6 +103,8 @@ const server = http.createServer((req, res) => {
           value = 123455 + stats.adds;
         } else if (action === "testSetFail") {
           stats.failWord = params.word; value = true;
+        } else if (action === "testSetExampleMode") {
+          stats.exampleMode = params.mode; value = true;
         } else if (action === "testStats") value = stats;
         else throw new Error("Unknown mock action");
         result = {result: value, error: null};
@@ -80,7 +114,7 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, {"Content-Type": "application/json"});
         res.end(JSON.stringify(result));
       };
-      if (req.url.includes("slow=1") || (req.url.startsWith("/v1/chat/completions") && body.includes("Cancel fixture"))) setTimeout(respond, 2500);
+      if (req.url.includes("slow=1") || (req.url.startsWith("/v1/chat/completions") && (body.includes("Cancel fixture") || (body.includes("new_example") && stats.exampleMode === "delayed")))) setTimeout(respond, 2500);
       else respond();
     } catch (error) {
       res.writeHead(500, {"Content-Type": "application/json"});

@@ -140,6 +140,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
     w["verified"] := source.Get("verified", false)
     w["request"].Value := ""
     w["rows"] := []
+    w["exampleVariants"] := Map()
     w["language"].Text := state["target"] "  →  " state["translation"]
     w["status"].Text := ask ? "Describe a situation or ask how to say something. Generate when ready."
         : (source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
@@ -179,7 +180,9 @@ VocabBuildWindow() {
     status := g.AddText("x18 y244 w674 h23", "")
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning"])
     list.ModifyCol(1, 240), list.ModifyCol(2, 405)
-    exampleLabel := g.AddText("x18 y449 w670", "Example in context")
+    exampleLabel := g.AddText("x18 y449 w365", "Example in context")
+    newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
+    toggleExample := g.AddButton("x534 y442 w158 h27 Disabled", "Use original")
     module := DllCall("LoadLibrary", "str", "Msftedit.dll", "ptr")
     if module {
         example := g.AddCustom("x18 y471 w674 h65 ClassRICHEDIT50W +0x800 +0x4 +0x200000 +0x100000")
@@ -193,7 +196,7 @@ VocabBuildWindow() {
     cancel := g.AddButton("x508 y586 w88 h32 Disabled", "Cancel AI")
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
-        "list", list, "example", example, "exampleLabel", exampleLabel, "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel,
+        "list", list, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false,
         "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel)
     modeButton.OnEvent("Click", VocabSwitchMode)
@@ -201,6 +204,8 @@ VocabBuildWindow() {
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
+    newExample.OnEvent("Click", VocabGenerateExample)
+    toggleExample.OnEvent("Click", VocabToggleExample)
     add.OnEvent("Click", VocabAddSelected)
     selectAll.OnEvent("Click", (*) => VocabSelectAll())
     list.OnEvent("ItemSelect", (*) => VocabShowDetails())
@@ -221,6 +226,7 @@ VocabInvalidateSource() {
     w := _vocabWindow
     if w["rows"].Length && !VocabRowsCurrent(w) {
         w["rows"] := []
+        w["exampleVariants"] := Map()
         w["verified"] := false
         w["status"].Text := w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again."
         VocabRenderRows()
@@ -269,13 +275,39 @@ VocabSelectAll() {
     VocabShowDetails()
 }
 
+VocabEffectiveEntry(w, index) {
+    original := w["rows"][index]
+    variant := w["exampleVariants"].Get(original, "")
+    return IsObject(variant) && variant["useNew"] ? variant["generated"] : original
+}
+
+VocabToggleExample(*) {
+    global _vocabWindow
+    w := _vocabWindow
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+        return
+    selected := VocabSelectedIndices(w)
+    if selected.Length != 1 || !VocabRowsCurrent(w)
+        return
+    original := w["rows"][selected[1]]
+    variant := w["exampleVariants"].Get(original, "")
+    if IsObject(variant) {
+        variant["useNew"] := !variant["useNew"]
+        VocabShowDetails()
+    }
+}
+
 VocabShowDetails() {
     global _vocabWindow, _vocabBusy
     w := _vocabWindow
     indices := VocabSelectedIndices(w)
+    busy := _vocabBusy || w.Get("pending", false)
     w["selectAll"].Enabled := w["rows"].Length > 0 && !_vocabBusy
-    w["add"].Enabled := indices.Length > 0 && !_vocabBusy
+    w["add"].Enabled := indices.Length > 0 && !busy
     w["add"].Text := indices.Length ? "+ Add " indices.Length " to Anki" : "+ Add selected"
+    w["newExample"].Enabled := indices.Length = 1 && !busy && VocabRowsCurrent(w)
+    w["toggleExample"].Enabled := false
+    w["toggleExample"].Text := "Use original"
     if !indices.Length {
         w["exampleLabel"].Text := "Example in context"
         VocabSetExample(w, Map("example", "", "ranges", []))
@@ -288,8 +320,16 @@ VocabShowDetails() {
         if candidate = focused
             entryIndex := candidate
     }
-    entry := w["rows"][entryIndex]
-    w["exampleLabel"].Text := indices.Length > 1 ? "Example in context (preview of " indices.Length " selected)" : "Example in context"
+    original := w["rows"][entryIndex]
+    variant := w["exampleVariants"].Get(original, "")
+    entry := VocabEffectiveEntry(w, entryIndex)
+    generated := IsObject(variant) && variant["useNew"]
+    w["exampleLabel"].Text := (generated ? "New example (generated)" : "Original example")
+        . (indices.Length > 1 ? " (" indices.Length " selected)" : "")
+    if IsObject(variant) && indices.Length = 1 {
+        w["toggleExample"].Enabled := !busy
+        w["toggleExample"].Text := generated ? "Use original" : "Use new"
+    }
     VocabSetExample(w, entry)
     w["translation"].Value := entry["translation"]
 }
@@ -316,8 +356,7 @@ VocabSetExample(w, entry) {
 }
 
 VocabGenerate(manual, forceRefresh := false) {
-    global _vocabWindow, _vocabCache, _running, _vocabBusy, _activeRequestContext
-    global _requestMetrics, _activeWin, _displayResponse
+    global _vocabWindow, _vocabCache, _running, _vocabBusy
     if _running || _vocabBusy || IsObject(_vocabModal) {
         ShowBusyTooltip()
         return
@@ -348,16 +387,65 @@ VocabGenerate(manual, forceRefresh := false) {
         return
     }
     prompt := ask ? VocabAskPrompt(source, state["target"], state["translation"]) : VocabPrompt(source, state["target"], state["translation"], requested, selected)
+    status := ask ? (forceRefresh ? "Regenerating expressions..." : "Generating expressions...")
+        : (forceRefresh ? "Regenerating vocabulary..." : "Generating vocabulary...")
+    VocabStartRequest(w, mode, prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask))
+}
+
+VocabGenerateExample(*) {
+    global _vocabWindow, _vocabModal
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+        return
+    w := _vocabWindow
+    selected := VocabSelectedIndices(w)
+    if selected.Length != 1 || !VocabRowsCurrent(w)
+        return
+    original := w["rows"][selected[1]]
+    variant := w["exampleVariants"].Get(original, "")
+    previous := IsObject(variant) ? variant["generated"]["example"] : ""
+    source := Trim(w["source"].Value)
+    state := VocabEnsureState()
+    mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
+    prompt := VocabNewExamplePrompt(original, source, state["target"], state["translation"], previous)
+    VocabStartRequest(w, mode, prompt, source, "Generating new example...", VocabNewExampleResult.Bind(w, original, source, w["ask"], previous))
+}
+
+VocabNewExampleResult(w, original, source, ask, previous, text, truncated) {
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    try {
+        ; The response belongs to the exact original row object, even if the
+        ; learner changed selection. An edited/replaced source has no such row.
+        found := false
+        for _, row in w["rows"]
+            if row == original {
+                found := true
+                break
+            }
+        if !found || w["ask"] != ask || StrCompare(Trim(w["source"].Value), source, true) != 0
+            return
+        if truncated
+            throw Error("Provider output was truncated. Increase the mining token limit.")
+        generated := VocabParseNewExample(text, original, previous)
+        w["exampleVariants"][original] := Map("generated", generated, "useNew", true)
+        w["status"].Text := "New example ready for " original["expression"] "."
+    } catch as e {
+        w["status"].Text := "No usable example: " e.Message
+    } finally VocabShowDetails()
+}
+
+VocabStartRequest(w, mode, prompt, source, status, callback) {
+    global _running, _activeRequestContext, _requestMetrics, _activeWin
     _running := true
     _activeWin := w["gui"].Hwnd
     _requestMetrics := ""
-    w["status"].Text := ask ? (forceRefresh ? "Regenerating expressions..." : "Generating expressions...")
-        : (forceRefresh ? "Regenerating vocabulary..." : "Generating vocabulary...")
+    w["status"].Text := status
     w["pending"] := true
     w["cancel"].Enabled := true
     try {
+        VocabShowDetails()
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),
-            VocabResult.Bind(w, source, requested, key, manual, ask), VocabRequestCancelled.Bind(w))
+            callback, VocabRequestCancelled.Bind(w))
     } catch as e {
         w["status"].Text := "Unable to generate: " e.Message
         w["pending"] := false
@@ -369,6 +457,7 @@ VocabGenerate(manual, forceRefresh := false) {
                 w["pending"] := false
                 w["status"].Text := "Generation could not start. Check AI settings."
             }
+            VocabShowDetails()
         } else if w.Get("pending", false) {
             SetTimer(VocabCheckGeneration, 150)
         }
@@ -384,6 +473,7 @@ VocabCheckGeneration() {
         _vocabWindow["pending"] := false
         _vocabWindow["cancel"].Enabled := false
         _vocabWindow["status"].Text := "Generation ended without results. Try again."
+        VocabShowDetails()
     }
 }
 
@@ -399,8 +489,9 @@ VocabResult(w, source, requested, key, manual, ask, text, truncated) {
             entries := VocabClosestEntries(entries, requested)
         VocabCachePut(_vocabCache, key, entries)
         VocabAcceptRows(w, entries, manual, source, false, ask)
-    } catch as e
+    } catch as e {
         w["status"].Text := "No usable response: " e.Message
+    } finally VocabShowDetails()
 }
 
 VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
@@ -425,8 +516,14 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
                 merged.Push(old)
         }
         w["rows"] := merged
+        retainedVariants := Map()
+        for _, entry in merged
+            if w["exampleVariants"].Has(entry)
+                retainedVariants[entry] := w["exampleVariants"][entry]
+        w["exampleVariants"] := retainedVariants
     } else {
         w["rows"] := entries.Clone()
+        w["exampleVariants"] := Map()
     }
     w["resultSource"] := source
     w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "")
@@ -445,6 +542,7 @@ VocabRequestCancelled(w) {
     w["pending"] := false
     w["cancel"].Enabled := false
     w["status"].Text := "Request cancelled. Previous results kept."
+    VocabShowDetails()
 }
 
 VocabCancel() {
@@ -484,7 +582,7 @@ VocabAddSelectedWith(caller) {
         originalQueue := state["queue"].Clone()
         try {
             for _, index in selected {
-                entry := w["rows"][index]
+                entry := VocabEffectiveEntry(w, index)
                 row := VocabFindQueueRow(state, entry, dest)
                 if !IsObject(row) {
                     if state["queue"].Length >= 500

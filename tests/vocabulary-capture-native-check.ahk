@@ -124,6 +124,26 @@ try {
             Sleep(25)
         }
         FileAppend("PASS production global cancellation shortcut, source foreground `n", "*")
+        ; Exercise the actual Mine-mode per-entry button in the production window.
+        Sleep(250)
+        WinActivate("ahk_id " popup)
+        if !WinWaitActive("ahk_id " popup, , 2)
+            throw Error("Synthetic mining popup was not foreground.")
+        PostMessage(0xF5, 0, 0, generate)
+        WaitPopupText(popup, "2 result(s)", 6500)
+        newExample := FindPopupControl(popup, "New example")
+        PostMessage(0xF5, 0, 0, newExample)
+        WaitPopupText(popup, "New example ready", 6500)
+        if !InStr(WinGetText("ahk_id " popup), "Ich hatte Zweifel an dem Plan.")
+            throw Error("Mine mode did not display the alternative example.")
+        toggleExample := FindPopupControl(popup, "Use original")
+        PostMessage(0xF5, 0, 0, toggleExample)
+        WaitPopupText(popup, "Use new", 1500)
+        if !InStr(WinGetText("ahk_id " popup), expected)
+            throw Error("Mine mode failed to restore the original.")
+        PostMessage(0xF5, 0, 0, toggleExample)
+        WaitPopupText(popup, "Ich hatte Zweifel an dem Plan.", 1500)
+        FileAppend("PASS production Mine New example and original/new toggle`n", "*")
 
         ; The same production window offers Ask & Mine directly, with no source capture.
         modeButton := 0, sourceCtrl := 0
@@ -173,6 +193,16 @@ try {
         if !InStr(WinGetText("ahk_id " popup), "Entschuldigung, in welche Richtung")
             throw Error("Production preview did not use a generated example.")
         FileAppend("PASS production Ask & Mine mode and generated example`n", "*")
+        PostMessage(0xF5, 0, 0, newExample)
+        WaitPopupText(popup, "New example ready", 6500)
+        if !InStr(WinGetText("ahk_id " popup), "am Nachmittag?") || ControlGetText(sourceCtrl) != "How do I confirm the train direction?"
+            throw Error("Ask mode failed to generate an alternative without changing the question.")
+        PostMessage(0xF5, 0, 0, toggleExample)
+        WaitPopupText(popup, "Entschuldigung, in welche Richtung", 1500)
+        stats := ReadMockStats(statsUrl)
+        if stats["examples"] != 2 || stats["adds"] != 0
+            throw Error("Unexpected per-entry request/export count.")
+        FileAppend("PASS production Ask New example and revert; two explicit alternative requests, zero note writes`n", "*")
 
 
     }
@@ -205,4 +235,20 @@ ReadMockStats(baseUrl) {
         throw Error("Mock stats request failed.")
     body := req.ResponseText
     return Jxon_Load(&body)["result"]
+}
+
+FindPopupControl(hwnd, label) {
+    for _, ctrl in WinGetControlsHwnd("ahk_id " hwnd)
+        if ControlGetText(ctrl) = label
+            return ctrl
+    throw Error("Native control not found: " label)
+}
+
+WaitPopupText(hwnd, text, timeout) {
+    started := A_TickCount
+    while !InStr(WinGetText("ahk_id " hwnd), text) {
+        if A_TickCount - started > timeout
+            throw Error("Timed out waiting for " text ": " WinGetText("ahk_id " hwnd))
+        Sleep(25)
+    }
 }

@@ -60,6 +60,27 @@ try {
     ])
     rows := VocabParseReply(VocabJson(raw), sentence)
     Check("2 entries", rows.Length, 2)
+    generatedRaw := Map("expression", "Zweifel haben", "meaning", "untrusted replacement",
+        "example", "Ich hatte Zweifel an dem Plan.", "translation", "I had doubts about the plan.",
+        "source_spans", [Map("text", "hatte"), Map("text", "Zweifel")])
+    generated := VocabParseNewExample(VocabJson(generatedRaw), rows[1])
+    Check("alternative retains expression", generated["expression"], rows[1]["expression"])
+    Check("alternative retains original meaning", generated["meaning"], rows[1]["meaning"])
+    Check("alternative generated translation", generated["translation"], generatedRaw["translation"])
+    Check("alternative highlights actual inflected words", VocabExampleHtml(generated), 'Ich <b data-vocab-capture="1">hatte</b> <b data-vocab-capture="1">Zweifel</b> an dem Plan.')
+    ExpectError("reject repeated alternative", (*) => VocabParseNewExample(VocabJson(generatedRaw), rows[1], generated["example"]))
+    badExample := generatedRaw.Clone()
+    badExample["expression"] := "unrelated"
+    ExpectError("reject changed lexical expression", (*) => VocabParseNewExample(VocabJson(badExample), rows[1]))
+    badExample := generatedRaw.Clone()
+    badExample["source_spans"] := [Map("text", "not present")]
+    ExpectError("reject unverified alternative spans", (*) => VocabParseNewExample(VocabJson(badExample), rows[1]))
+    badExample := generatedRaw.Clone()
+    badExample["example"] := sentence "!"
+    ExpectError("reject punctuation-only variant", (*) => VocabParseNewExample(VocabJson(badExample), rows[1]))
+    alternativePrompt := VocabNewExamplePrompt(rows[1], sentence, "German", "Vietnamese")
+    Check("one-entry alternative prompt uses both languages", InStr(alternativePrompt, "German for the example and Vietnamese") > 0, true)
+    Check("alternative prompt includes exact expression and context", InStr(alternativePrompt, '"expression":"Zweifel haben"') > 0 && InStr(alternativePrompt, '"context"') > 0, true)
     Check("inflected phrase", VocabExampleHtml(rows[1]), StrReplace(sentence, "Zweifel hatte", '<b data-vocab-capture="1">Zweifel hatte</b>'))
     Check("split phrase", rows[2]["ranges"].Length, 3)
     Check("split phrase final particle", InStr(VocabExampleHtml(rows[2]), '<b data-vocab-capture="1">heraus</b>') > 0, true)
