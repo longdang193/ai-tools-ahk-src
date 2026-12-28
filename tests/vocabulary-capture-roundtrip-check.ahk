@@ -100,12 +100,34 @@ try {
     Check("exactly one note write", stats["adds"], 1)
     Check("chosen replacement emphasis exported", stats["fields"]["Example"], 'Ich <b data-vocab-capture="1">hatte</b> <b data-vocab-capture="1">Zweifel</b> an dem Plan.')
     Check("queue durably marked added", VocabLoadState()["queue"][1]["status"], "added")
+    Check("native row shows confirmed addition", w["list"].GetText(1, 3), "Added")
+    Check("successful add feedback remains visible", InStr(w["status"].Text, "1 added to Anki") > 0, true)
+    Check("added row cannot be added again", w["add"].Enabled, false)
+    Check("added button is explicit confirmation", w["add"].Text, "Added to Anki")
+    Check("added row remains selected for preview", VocabSelectedIndices(w).Length, 1)
     VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
     Check("repeat manual click deduplicated", VocabAnkiRequest(endpoint, "testStats")["adds"], 1)
 
     VocabToggleExample()
+    Check("status follows original rather than other exported example", w["list"].GetText(1, 3), "Ready")
+    Check("different selected example remains actionable", w["add"].Enabled, true)
     Check("reverting does not modify previously exported queue entry", VocabLoadState()["queue"][1]["entry"]["example"], "Ich hatte Zweifel an dem Plan.")
     VocabToggleExample()
+    Check("return to exported variant restores added state", w["list"].GetText(1, 3), "Added")
+    Check("return to exported variant disables duplicate button", w["add"].Enabled, false)
+    ; Recompute from the durable queue, not the current selection or prior GUI label.
+    _vocabState := VocabLoadState()
+    VocabRenderRows()
+    Check("fresh state reload retains confirmed row", w["list"].GetText(1, 3), "Added")
+    originalDeck := _vocabState["deck"]
+    _vocabState["deck"] := "Different destination"
+    VocabRefreshRowStatuses(w)
+    VocabShowDetails()
+    Check("different destination is not falsely marked added", w["list"].GetText(1, 3), "Ready")
+    _vocabState["deck"] := originalDeck
+    VocabRefreshRowStatuses(w)
+    VocabShowDetails()
+    Check("original destination restores added state", w["list"].GetText(1, 3), "Added")
     aiBeforeManual := VocabAnkiRequest(endpoint, "testStats")["ai"]
     w["request"].Value := "Zweifel"
     VocabGenerate(true)
@@ -166,15 +188,24 @@ try {
     Check("unselected idiom not exported", InStr(VocabJson(stats["words"]), "alle Blicke") = 0, true)
     Check("batch rejection reported", InStr(w["status"].Text, "1 rejected") > 0, true)
     Check("rejected row retained pending", VocabLoadState()["queue"][3]["status"], "pending")
+    Check("unselected row remains ready", w["list"].GetText(1, 3), "Ready")
+    Check("first successful selected row added", w["list"].GetText(2, 3), "Added")
+    Check("explicit rejection remains pending and retryable", w["list"].GetText(3, 3), "Pending")
+    Check("last successful selected row added", w["list"].GetText(4, 3), "Added")
+    Check("mixed selection only counts retryable row", w["add"].Text, "+ Add 1 to Anki")
     PostMessage(0xF5, 0, 0, w["selectAll"].Hwnd)
     Sleep(100)
     Check("native Select all button selects four", VocabSelectedIndices(w).Length, 4)
-    Check("button reflects Select all", w["add"].Text, "+ Add 4 to Anki")
+    Check("button counts only actionable rows after Select all", w["add"].Text, "+ Add 2 to Anki")
     VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
     stats := VocabAnkiRequest(endpoint, "testStats")
     Check("select all adds only previously unadded accepted entry", stats["adds"], 4)
     Check("unselected idiom now explicitly selected", stats["words"][4], "alle Blicke auf sich ziehen")
     Check("already-added count reported", InStr(w["status"].Text, "2 already added") > 0, true)
+    VocabGenerate(false)
+    Check("cached regeneration retains exact added receipt", w["list"].GetText(1, 3), "Added")
+    Check("cached regeneration retains pending rejection", w["list"].GetText(3, 3), "Pending")
+    Check("cache refresh disables adding selected confirmed result", w["add"].Enabled, false)
 
     ; Persist every selected row before a possibly ambiguous add. Stop after the uncertain write.
     batchSource := "Der Fluss ist tief und das Ufer steil."
@@ -196,6 +227,18 @@ try {
     Check("failed write retained uncertain", queue[7]["status"], "uncertain")
     Check("remaining selected persisted pending", queue[8]["status"], "pending")
     Check("summary reports uncertainty", InStr(w["status"].Text, "1 uncertain") > 0, true)
+    Check("confirmed row is marked added after partial batch", w["list"].GetText(1, 3), "Added")
+    Check("ambiguous write is not falsely marked added", w["list"].GetText(2, 3), "Check Anki")
+    Check("unattempted row remains pending", w["list"].GetText(3, 3), "Pending")
+    w["list"].Modify(0, "-Select")
+    w["list"].Modify(2, "Select Focus")
+    VocabShowDetails()
+    Check("uncertain row cannot be retried accidentally", w["add"].Enabled, false)
+    Check("uncertain action explicitly says check Anki", w["add"].Text, "Check Anki")
+    w["list"].Modify(3, "Select")
+    VocabShowDetails()
+    Check("pending row remains retryable", w["add"].Enabled, true)
+    Check("only pending row counted", w["add"].Text, "+ Add 1 to Anki")
 
     ; A delayed provider response is cancelled through the actual native button.
     w["source"].Value := "Cancel fixture is intentionally delayed."

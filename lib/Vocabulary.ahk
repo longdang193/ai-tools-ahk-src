@@ -179,8 +179,8 @@ VocabBuildWindow() {
     request := g.AddEdit("x282 y204 w254 h30", "")
     enrich := g.AddButton("x544 y202 w148 h33", "+ Add expression")
     status := g.AddText("x18 y244 w674 h23", "")
-    list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning"])
-    list.ModifyCol(1, 240), list.ModifyCol(2, 405)
+    list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning", "Anki status"])
+    list.ModifyCol(1, 210), list.ModifyCol(2, 325), list.ModifyCol(3, 110)
     listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 Background" windowBackground, "")
     exampleLabel := g.AddText("x18 y449 w365", "Example in context")
     newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
@@ -201,7 +201,7 @@ VocabBuildWindow() {
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
-        "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false,
+        "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
         "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
         "layout", Map("width", 710, "height", 730, "weights", [0.45, 0.20, 0.35], "positions", Map(), "columnWidth", 0, "shown", false, "drag", ""))
     modeButton.OnEvent("Click", VocabSwitchMode)
@@ -312,8 +312,10 @@ VocabApplyLayout(w, width, height, panes := unset) {
     VocabMove(w, "list", margin, listY, contentW, panes[1])
     if layout["columnWidth"] != contentW {
         usable := contentW - 25
-        first := Max(170, Round(usable * 0.38))
-        w["list"].ModifyCol(1, first), w["list"].ModifyCol(2, usable - first)
+        statusWidth := 110
+        first := Max(155, Round((usable - statusWidth) * 0.38))
+        w["list"].ModifyCol(1, first), w["list"].ModifyCol(2, usable - first - statusWidth)
+        w["list"].ModifyCol(3, statusWidth)
         layout["columnWidth"] := contentW
     }
     split1 := listY + panes[1]
@@ -473,15 +475,57 @@ VocabRowsCurrent(w) {
     return StrCompare(Trim(w["source"].Value), w["rows"][1]["example"], true) = 0
 }
 
+; Status is derived from the exact entry and configured destination already
+; used by export. No new AnkiConnect calls or mutations on selection changes.
+VocabRowStatuses(w) {
+    statuses := []
+    if !w["rows"].Length
+        return statuses
+    dest := ""
+    try {
+        state := VocabEnsureState()
+        dest := VocabDestination(state)
+    }
+    for index, _ in w["rows"] {
+        row := IsObject(dest) ? VocabFindQueueRow(state, VocabEffectiveEntry(w, index), dest) : ""
+        statuses.Push(IsObject(row) ? row["status"] : "ready")
+    }
+    return statuses
+}
+
+VocabRowStatusLabel(status) {
+    switch status {
+        case "added": return "Added"
+        case "pending": return "Pending"
+        case "uncertain", "sending": return "Check Anki"
+        default: return "Ready"
+    }
+}
+
+VocabRefreshRowStatuses(w) {
+    previous := w["rowStatuses"]
+    w["rowStatuses"] := VocabRowStatuses(w)
+    for index, status in w["rowStatuses"] {
+        if index > previous.Length || previous[index] != status
+            w["list"].Modify(index, "Col3", VocabRowStatusLabel(status))
+    }
+}
+
+VocabRowCanAdd(w, index) {
+    status := index <= w["rowStatuses"].Length ? w["rowStatuses"][index] : "ready"
+    return status = "ready" || status = "pending"
+}
+
 VocabRenderRows() {
     global _vocabWindow
     w := _vocabWindow
     list := w["list"]
+    w["rowStatuses"] := VocabRowStatuses(w)
     list.Opt("-Redraw")
     try {
         list.Delete()
-        for _, entry in w["rows"]
-            list.Add("", entry["expression"], entry["meaning"])
+        for index, entry in w["rows"]
+            list.Add("", entry["expression"], entry["meaning"], VocabRowStatusLabel(w["rowStatuses"][index]))
         if w["rows"].Length
             list.Modify(1, "Select Focus Vis")
     } finally list.Opt("+Redraw")
@@ -536,6 +580,7 @@ VocabToggleExample(*) {
     variant := w["exampleVariants"].Get(original, "")
     if IsObject(variant) {
         variant["useNew"] := !variant["useNew"]
+        VocabRefreshRowStatuses(w)
         VocabShowDetails()
     }
 }
@@ -546,8 +591,16 @@ VocabShowDetails() {
     indices := VocabSelectedIndices(w)
     busy := _vocabBusy || w.Get("pending", false)
     w["selectAll"].Enabled := w["rows"].Length > 0 && !_vocabBusy
-    w["add"].Enabled := indices.Length > 0 && !busy
-    w["add"].Text := indices.Length ? "+ Add " indices.Length " to Anki" : "+ Add selected"
+    addable := 0, alreadyAdded := 0
+    for _, index in indices {
+        if VocabRowCanAdd(w, index)
+            addable++
+        else if w["rowStatuses"][index] = "added"
+            alreadyAdded++
+    }
+    w["add"].Enabled := addable > 0 && !busy
+    w["add"].Text := addable ? "+ Add " addable " to Anki"
+        : (indices.Length ? (alreadyAdded = indices.Length ? "Added to Anki" : "Check Anki") : "+ Add selected")
     w["newExample"].Enabled := indices.Length = 1 && !busy && VocabRowsCurrent(w)
     w["toggleExample"].Enabled := false
     w["toggleExample"].Text := "Use original"
@@ -689,7 +742,10 @@ VocabNewExampleResult(w, original, source, ask, previous, text, truncated) {
         w["status"].Text := "New example ready for " original["expression"] "."
     } catch as e {
         w["status"].Text := "No usable example: " e.Message
-    } finally VocabShowDetails()
+    } finally {
+        VocabRefreshRowStatuses(w)
+        VocabShowDetails()
+    }
 }
 
 VocabStartRequest(w, mode, prompt, source, status, callback) {
@@ -884,7 +940,7 @@ VocabAddSelectedWith(caller) {
                 break
             }
         }
-        w["status"].Text := added " added"
+        w["status"].Text := (added ? Chr(0x2713) " " : "") added " added"
             . (skipped ? ", " skipped " already added" : "")
             . (rejected ? ", " rejected " rejected" : "")
             . (uncertain ? ", " uncertain " uncertain" : "")
@@ -897,6 +953,7 @@ VocabAddSelectedWith(caller) {
         MsgBox(e.Message, "Vocabulary Capture")
     } finally {
         _vocabBusy := false
+        VocabRefreshRowStatuses(w)
         VocabShowDetails()
     }
 }
@@ -1021,6 +1078,8 @@ VocabCloseModal(g) {
     _vocabModal := ""
     _vocabWindow["gui"].Opt("-Disabled")
     g.Destroy()
+    VocabRefreshRowStatuses(_vocabWindow)
+    VocabShowDetails()
     return 1
 }
 
