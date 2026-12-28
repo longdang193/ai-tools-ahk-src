@@ -134,6 +134,14 @@ try {
     VocabRenderRows()
     Check("native result rows", _vocabWindow["list"].GetCount(), 2)
     Check("native popup reuse", IsObject(_vocabWindow["gui"]), true)
+    Check("native regenerate label", _vocabWindow["regenerate"].Text, "Regenerate")
+    broadPrompt := VocabPrompt(sentence, "German", "English", "", "Zweifel")
+    Check("broad mining uses entire sentence", InStr(broadPrompt, "ENTIRE original sentence") > 0, true)
+    Check("broad mining usually provides several entries", InStr(broadPrompt, "3-8 distinct learnable entries") > 0, true)
+    Check("broad mining does not force filler", InStr(broadPrompt, "return fewer only if") > 0, true)
+    narrowPrompt := VocabPrompt(sentence, "German", "English", "Zweifel", "Zweifel")
+    Check("manual request preserves exact lexical match", InStr(narrowPrompt, "closest lexical match") > 0, true)
+    Check("manual request excludes broad quota", InStr(narrowPrompt, "3-8 distinct") = 0, true)
     if _vocabWindow["rich"] {
         control := _vocabWindow["example"]
         ; Read CHARFORMAT from a known emphasized substring.

@@ -1,7 +1,7 @@
 // Disposable loopback fixture: never calls a real AI service or Anki.
 const http = require("node:http");
 const fs = require("node:fs");
-const stats = { ai: 0, adds: 0, fields: null };
+const stats = { ai: 0, adds: 0, fields: null, dense: 0 };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", chunk => body += chunk);
@@ -23,7 +23,24 @@ const server = http.createServer((req, res) => {
         const entries = context.requested
           ? [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("Zweifel", "doubts", ["Zweifel"])]
           : [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("sich herausstellen", "to turn out", ["stellte", "sich", "heraus"])];
-        result = {choices: [{message: {content: JSON.stringify({entries})}, finish_reason: "stop"}]};
+        if (context.source.startsWith("Mit seinem selbst gebauten")) {
+          // Reproduce the user's singleton cache, then a richer fresh response.
+          if (!message.includes("ENTIRE original sentence") || !message.includes("3-8 distinct learnable entries") || !message.includes("independently useful content words"))
+            throw new Error("Missing whole-sentence coverage guidance");
+          if (context.selected !== "Gefährt" || context.requested)
+            throw new Error("Selected word must be an anchor, not a manual request");
+          stats.dense++;
+          const dense = (expression, meaning, spans) => ({
+            expression, meaning, example: context.source,
+            translation: "With his self-built vehicle, he immediately attracted everyone's attention at the village festival.",
+            source_spans: spans.map(text => ({text, occurrence: 1}))
+          });
+          const idiom = dense("alle Blicke auf sich ziehen", "to attract everyone's attention", ["zog", "alle Blicke auf sich"]);
+          const expanded = [idiom, dense("das Gefährt", "vehicle", ["Gefährt"]), dense("selbst gebaut", "self-built", ["selbst gebauten"]), dense("das Dorffest", "village festival", ["Dorffest"])];
+          result = {choices: [{message: {content: JSON.stringify({entries: stats.dense === 1 ? [idiom] : expanded})}, finish_reason: stats.dense === 3 ? "length" : "stop"}]};
+        } else {
+          result = {choices: [{message: {content: JSON.stringify({entries})}, finish_reason: "stop"}]};
+        }
       } else {
         const {action, params} = input;
         let value;

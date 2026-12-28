@@ -120,8 +120,9 @@ VocabBuildWindow() {
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
     g.AddText("x18 y76 w650", "Original sentence")
     source := g.AddEdit("x18 y98 w674 h95 WantTab Wrap", "")
-    generate := g.AddButton("x18 y202 w175 h33 Default", "Generate vocabulary")
-    request := g.AddEdit("x207 y204 w329 h30", "")
+    generate := g.AddButton("x18 y202 w132 h33 Default", "Generate")
+    regenerate := g.AddButton("x158 y202 w116 h33", "Regenerate")
+    request := g.AddEdit("x282 y204 w254 h30", "")
     enrich := g.AddButton("x544 y202 w148 h33", "+ Add expression")
     status := g.AddText("x18 y244 w674 h23", "")
     list := g.AddListView("x18 y274 w674 h166 -Multi", ["Word / phrase", "Meaning"])
@@ -140,9 +141,10 @@ VocabBuildWindow() {
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
         "list", list, "example", example, "rich", !!module, "translation", translation, "add", add,
-        "generate", generate, "enrich", enrich, "rows", [], "selected", "", "verified", false)
+        "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
     generate.OnEvent("Click", (*) => VocabGenerate(false))
+    regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
     add.OnEvent("Click", VocabAddSelected)
     list.OnEvent("ItemSelect", (*) => VocabShowDetails())
@@ -221,7 +223,7 @@ VocabSetExample(w, entry) {
     SendMessage(0xB1, 0, 0, control.Hwnd)
 }
 
-VocabGenerate(manual) {
+VocabGenerate(manual, forceRefresh := false) {
     global _vocabWindow, _vocabCache, _running, _vocabBusy, _activeRequestContext
     global _requestMetrics, _activeWin, _displayResponse
     if _running || _vocabBusy || IsObject(_vocabModal) {
@@ -243,7 +245,9 @@ VocabGenerate(manual) {
     selected := InStr(source, w["selected"], true) ? w["selected"] : ""
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
     key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration())
-    cached := VocabCacheGet(_vocabCache, key)
+    ; Regenerate deliberately bypasses a warm cache; leave its prior result intact
+    ; until a new response is successfully validated and accepted.
+    cached := forceRefresh ? "" : VocabCacheGet(_vocabCache, key)
     if IsObject(cached) {
         VocabAcceptRows(w, cached, manual, source, true)
         return
@@ -252,7 +256,7 @@ VocabGenerate(manual) {
     _running := true
     _activeWin := w["gui"].Hwnd
     _requestMetrics := ""
-    w["status"].Text := "Generating vocabulary…"
+    w["status"].Text := forceRefresh ? "Regenerating vocabulary…" : "Generating vocabulary…"
     w["pending"] := true
     try {
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),

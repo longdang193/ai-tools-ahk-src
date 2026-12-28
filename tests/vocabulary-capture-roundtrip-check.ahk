@@ -75,6 +75,41 @@ try {
     Check("manual result integrated with initial results", w["list"].GetCount(), 3)
     Check("two actual requests total", VocabAnkiRequest(endpoint, "testStats")["ai"], 2)
 
+    ; Exact user screenshot sentence, with one initial result replayed from cache.
+    dense := "Mit seinem selbst gebauten Gefährt zog er auf dem Dorffest sofort alle Blicke auf sich"
+    w["source"].Value := dense
+    w["selected"] := "Gefährt"
+    VocabInvalidateSource()
+    Check("new sentence clears stale rows", w["list"].GetCount(), 0)
+    VocabGenerate(false)
+    WaitResult()
+    Check("singleton reproduction", w["list"].GetCount(), 1)
+    Check("first dense provider call", VocabAnkiRequest(endpoint, "testStats")["dense"], 1)
+    VocabGenerate(false)
+    Check("normal Generate reuses singleton", VocabAnkiRequest(endpoint, "testStats")["dense"], 1)
+    Check("native regenerate button exists", w["regenerate"].Text, "Regenerate")
+    ; Click the actual native button (BM_CLICK); no foreground window or user input required.
+    PostMessage(0xF5, 0, 0, w["regenerate"].Hwnd)
+    Sleep(150)
+    WaitResult()
+    Check("Regenerate bypasses cache", VocabAnkiRequest(endpoint, "testStats")["dense"], 2)
+    Check("four distinct useful entries", w["list"].GetCount(), 4)
+    Check("source unchanged by regeneration", w["source"].Value, dense)
+    Check("noun preserved alongside idiom", w["rows"][2]["expression"], "das Gefährt")
+    Check("participial phrase preserved", w["rows"][3]["expression"], "selbst gebaut")
+    Check("festival noun preserved", w["rows"][4]["expression"], "das Dorffest")
+    Check("split idiom bolded", InStr(VocabExampleHtml(w["rows"][1]), '<b data-vocab-capture="1">zog</b>') > 0, true)
+    VocabGenerate(false)
+    Check("new results cached", w["list"].GetCount(), 4)
+    Check("cache reuse makes no request", VocabAnkiRequest(endpoint, "testStats")["dense"], 2)
+    VocabGenerate(false, true)
+    WaitResult()
+    Check("fresh failure actually attempted", VocabAnkiRequest(endpoint, "testStats")["dense"], 3)
+    Check("truncated regeneration retains previous results", w["list"].GetCount(), 4)
+    VocabGenerate(false)
+    Check("failure did not overwrite valid cache", w["list"].GetCount(), 4)
+    Check("post-failure cache hit", VocabAnkiRequest(endpoint, "testStats")["dense"], 3)
+
     w["source"].Value := "A different sentence."
     VocabInvalidateSource()
     Check("changed source clears stale rows", w["list"].GetCount(), 0)
