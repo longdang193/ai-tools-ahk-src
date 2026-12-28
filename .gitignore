@@ -9,3 +9,12 @@ nul
 
 vocabulary-capture.local.json
 vocabulary-capture.local.json.*.tmp
+
+# Temporary files created by local AutoHotkey checks
+/tests/menu-request-timing-*.ini
+/tests/menu-request-timing-*.log
+/tests/menu-request-timing-server-*.js
+/tests/menu-request-timing-port-*.txt
+/tests/menu-request-timing-check.result
+/tests/runtime-checks-*.ini
+/tests/runtime-checks-*.result
