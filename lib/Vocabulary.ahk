@@ -222,7 +222,7 @@ VocabBuildWindow() {
     g.OnEvent("Close", (*) => (g.Hide(), 1))
     g.OnEvent("Escape", (*) => VocabEscape(g))
     g.OnEvent("Size", VocabOnSize.Bind(w))
-    VocabInstallSplitterHandlers()
+    VocabInstallWindowHandlers()
     VocabApplyLayout(w, 710, 730)
     return w
 }
@@ -338,7 +338,7 @@ VocabApplyLayout(w, width, height, panes := unset) {
     VocabMove(w, "close", closeX, bottomY, 88, 32)
 }
 
-VocabInstallSplitterHandlers() {
+VocabInstallWindowHandlers() {
     static installed := false
     if installed
         return
@@ -347,6 +347,7 @@ VocabInstallSplitterHandlers() {
     OnMessage(0x202, VocabSplitterUp)   ; WM_LBUTTONUP
     OnMessage(0x215, VocabSplitterCaptureChanged) ; WM_CAPTURECHANGED
     OnMessage(0x20, VocabSplitterCursor) ; WM_SETCURSOR
+    OnMessage(0x100, VocabListKeyDown) ; WM_KEYDOWN
     installed := true
 }
 
@@ -495,6 +496,17 @@ VocabSelectedIndices(w) {
             selected.Push(index)
     }
     return selected
+}
+
+VocabListKeyDown(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    ; Scope Ctrl+A to the result list, not the editor, translation, or other apps.
+    if wParam != 0x41 || !IsObject(_vocabWindow) || hwnd != _vocabWindow["list"].Hwnd
+        return
+    if !GetKeyState("Ctrl") || GetKeyState("Alt") || GetKeyState("Shift") || GetKeyState("LWin") || GetKeyState("RWin")
+        return
+    VocabSelectAll()
+    return 0
 }
 
 VocabSelectAll() {
