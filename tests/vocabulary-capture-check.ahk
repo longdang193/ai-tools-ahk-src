@@ -127,6 +127,34 @@ try {
     restored := VocabLoadState(stateFile)
     Check("persist ranges", restored["queue"][1]["entry"]["ranges"].Length, 1)
     Check("dedup persistence", IsObject(VocabFindQueueRow(restored, rows[1], dest)), true)
+    ; Queue identity is exactly the same seven logical values as before.
+    for _, key in ["expression", "meaning", "example", "translation"] {
+        changed := rows[1].Clone()
+        changed[key] .= " changed"
+        Check("queue identity distinguishes " key, IsObject(VocabFindQueueRow(restored, changed, dest)), false)
+    }
+    changed := rows[1].Clone()
+    changed["expression"] := StrLower(changed["expression"])
+    Check("queue identity remains case-sensitive", IsObject(VocabFindQueueRow(restored, changed, dest)), false)
+    changed := rows[1].Clone()
+    changed["ranges"] := []
+    Check("queue identity ignores range-only changes", IsObject(VocabFindQueueRow(restored, changed, dest)), true)
+    for _, key in ["deck", "model"] {
+        otherDest := dest.Clone()
+        otherDest[key] .= " changed"
+        Check("queue identity distinguishes destination " key, IsObject(VocabFindQueueRow(restored, rows[1], otherDest)), false)
+    }
+    otherDest := dest.Clone()
+    otherDest["fields"] := [dest["fields"][2], dest["fields"][1], dest["fields"][3], dest["fields"][4]]
+    Check("queue identity includes mapped field order", IsObject(VocabFindQueueRow(restored, rows[1], otherDest)), false)
+    escapedEntry := rows[1].Clone()
+    escapedEntry["meaning"] := 'actual newline`nquote " and literal \n | marker'
+    escapedState := VocabNewState()
+    escapedState["queue"].Push(Map("entry", escapedEntry, "destination", dest, "status", "pending"))
+    Check("queue identity preserves escaped text", IsObject(VocabFindQueueRow(escapedState, escapedEntry.Clone(), dest)), true)
+    changed := escapedEntry.Clone()
+    changed["meaning"] := StrReplace(escapedEntry["meaning"], "`n", "\n")
+    Check("queue identity distinguishes literal escape from newline", IsObject(VocabFindQueueRow(escapedState, changed, dest)), false)
     actions := []
     failAdd := false
     failPreflight := false
@@ -197,7 +225,43 @@ try {
         NumPut("UInt", 92, cf)
         SendMessage(0x43A, 1, cf.Ptr, control.Hwnd)
         Check("rich edit bold", NumGet(cf, 8, "UInt") & 1, 1)
+        ; Repeated selection notifications must leave an unchanged RichEdit
+        ; selection intact. A same-text changed range must still redraw.
+        selectionBefore := SendMessage(0xB0, 0, 0, control.Hwnd)
+        VocabShowDetails()
+        Check("unchanged preview retains text selection", SendMessage(0xB0, 0, 0, control.Hwnd), selectionBefore)
+        priorRanges := rows[1]["ranges"]
+        rows[1]["ranges"] := VocabResolveSpans(sentence, [Map("text", "anfangs")])
+        VocabShowDetails()
+        Check("same-text changed ranges updated preview", _vocabWindow["previewRanges"], rows[1]["ranges"][1]["start"] ":" rows[1]["ranges"][1]["length"] ";")
+        SendMessage(0xB1, start, start + 1, control.Hwnd)
+        SendMessage(0x43A, 1, cf.Ptr, control.Hwnd)
+        Check("previous highlight removed", NumGet(cf, 8, "UInt") & 1, 0)
+        newStart := rows[1]["ranges"][1]["start"] - 1
+        SendMessage(0xB1, newStart, newStart + 1, control.Hwnd)
+        SendMessage(0x43A, 1, cf.Ptr, control.Hwnd)
+        Check("new highlight applied", NumGet(cf, 8, "UInt") & 1, 1)
+        rows[1]["ranges"] := priorRanges
+        VocabShowDetails()
     }
+    priorTranslation := rows[1]["translation"]
+    rows[1]["translation"] := "Updated fixture translation."
+    VocabShowDetails()
+    Check("translation-only preview updates", _vocabWindow["translation"].Value, "Updated fixture translation.")
+    rows[1]["translation"] := priorTranslation
+    _vocabWindow["exampleVariants"][rows[1]] := Map("generated", generated, "useNew", true)
+    VocabShowDetails()
+    Check("alternative preview changes text", _vocabWindow["previewText"], generated["example"])
+    Check("alternative preview changes translation", _vocabWindow["translation"].Value, generated["translation"])
+    _vocabWindow["exampleVariants"][rows[1]]["useNew"] := false
+    VocabShowDetails()
+    Check("reverted preview restores original text", _vocabWindow["previewText"], sentence)
+    Check("reverted preview restores original translation", _vocabWindow["translation"].Value, priorTranslation)
+    _vocabWindow["rows"] := []
+    _vocabWindow["exampleVariants"] := Map()
+    VocabRenderRows()
+    Check("empty preview releases previous text", _vocabWindow["previewText"], "")
+    Check("empty preview releases previous translation", _vocabWindow["translation"].Value, "")
     _vocabWindow["gui"].Destroy()
     FileAppend("PASS " checks " vocabulary checks`n", "*")
 } catch as e {

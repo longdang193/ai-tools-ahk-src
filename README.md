@@ -71,6 +71,8 @@ Select a word or phrase in a reading app, browser or chat window, then press **C
 
 The mining popup is reused. AI uses the existing provider/API settings (optionally override `mode`, model parameters or the token limit in `[vocabulary_capture]`); no extra API key is required. The in-memory cache reuses up to 32 exact source/language/provider/configuration/request combinations, and is cleared by exiting the script. Mining settings and the export list are retained locally in the ignored `vocabulary-capture.local.json` beside `settings.ini`. This file contains vocabulary text, not API credentials. AI requests send only the reviewed sentence and requested expression, or the explicitly submitted Ask & Mine question, to the configured provider, while AnkiConnect is restricted to local loopback. Custom-rendered or protected applications may not provide the source sentence.
 
+For local performance checks, run `AutoHotkey64.exe /ErrorStdOut tests\vocabulary-performance-check.ahk` in a Windows checkout. This synthetic benchmark measures bounded queue lookup and repeated native preview refresh without accessing real settings, providers or Anki.
+
 
 
 ## Options

@@ -355,10 +355,27 @@ VocabReadUtf8Body(bytes) {
 }
 
 VocabFindQueueRow(state, entry, dest) {
-    identity := VocabJson([dest["deck"], dest["model"], dest["fields"], entry["expression"], entry["meaning"], entry["example"], entry["translation"]])
+    ; All identity fields are validated strings. Compare the short, selective
+    ; expression first, then the destination and finally the full text. This
+    ; preserves the old exact case-sensitive identity without allocating JSON
+    ; and escaping each long sentence twice for every candidate lookup.
     for _, row in state["queue"] {
         e := row["entry"], d := row["destination"]
-        if StrCompare(identity, VocabJson([d["deck"], d["model"], d["fields"], e["expression"], e["meaning"], e["example"], e["translation"]]), true) = 0
+        if StrCompare(e["expression"], entry["expression"], true) != 0
+            || StrCompare(d["deck"], dest["deck"], true) != 0
+            || StrCompare(d["model"], dest["model"], true) != 0
+            || d["fields"].Length != dest["fields"].Length
+            continue
+        sameFields := true
+        for i, field in d["fields"] {
+            if StrCompare(field, dest["fields"][i], true) != 0 {
+                sameFields := false
+                break
+            }
+        }
+        if sameFields && StrCompare(e["meaning"], entry["meaning"], true) = 0
+            && StrCompare(e["example"], entry["example"], true) = 0
+            && StrCompare(e["translation"], entry["translation"], true) = 0
             return row
     }
     return ""

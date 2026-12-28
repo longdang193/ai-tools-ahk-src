@@ -310,8 +310,7 @@ VocabShowDetails() {
     w["toggleExample"].Text := "Use original"
     if !indices.Length {
         w["exampleLabel"].Text := "Example in context"
-        VocabSetExample(w, Map("example", "", "ranges", []))
-        w["translation"].Value := ""
+        VocabSetPreview(w, Map("example", "", "translation", "", "ranges", []))
         return
     }
     entryIndex := indices[1]
@@ -330,29 +329,45 @@ VocabShowDetails() {
         w["toggleExample"].Enabled := !busy
         w["toggleExample"].Text := generated ? "Use original" : "Use new"
     }
-    VocabSetExample(w, entry)
-    w["translation"].Value := entry["translation"]
+    VocabSetPreview(w, entry)
 }
 
-VocabSetExample(w, entry) {
-    control := w["example"]
-    if !w["rich"] {
-        control.Value := entry["example"]
-        return
+VocabSetPreview(w, entry) {
+    ; ListView selection, click and request state events can all request the
+    ; same preview. Compare actual displayed text and span geometry, not row
+    ; identity, so a changed alternative or highlight always redraws.
+    text := entry["example"], translated := entry["translation"]
+    ranges := VocabValidatedRanges(entry)
+    rangeKey := ""
+    for _, span in ranges
+        rangeKey .= span["start"] ":" span["length"] ";"
+    if !w.Has("previewText") || StrCompare(w["previewText"], text, true) != 0
+        || w.Get("previewRanges", "") != rangeKey {
+        control := w["example"]
+        if !w["rich"] {
+            control.Value := text
+        } else {
+            DllCall("SetWindowTextW", "ptr", control.Hwnd, "str", text)
+            ; Reset the whole control, then bold verified source ranges using UTF-16 offsets.
+            cf := Buffer(92, 0)
+            NumPut("UInt", 92, cf, 0), NumPut("UInt", 1, cf, 4)
+            SendMessage(0xB1, 0, -1, control.Hwnd)
+            SendMessage(0x444, 1, cf.Ptr, control.Hwnd)
+            NumPut("UInt", 1, cf, 8)
+            for _, span in ranges {
+                start := span["start"] - 1
+                SendMessage(0xB1, start, start + span["length"], control.Hwnd)
+                SendMessage(0x444, 1, cf.Ptr, control.Hwnd)
+            }
+            SendMessage(0xB1, 0, 0, control.Hwnd)
+        }
+        w["previewText"] := text
+        w["previewRanges"] := rangeKey
     }
-    DllCall("SetWindowTextW", "ptr", control.Hwnd, "str", entry["example"])
-    ; Reset whole control, then bold verified source ranges using UTF-16 offsets.
-    cf := Buffer(92, 0)
-    NumPut("UInt", 92, cf, 0), NumPut("UInt", 1, cf, 4)
-    SendMessage(0xB1, 0, -1, control.Hwnd)
-    SendMessage(0x444, 1, cf.Ptr, control.Hwnd)
-    NumPut("UInt", 1, cf, 8)
-    for _, span in VocabValidatedRanges(entry) {
-        start := span["start"] - 1
-        SendMessage(0xB1, start, start + span["length"], control.Hwnd)
-        SendMessage(0x444, 1, cf.Ptr, control.Hwnd)
+    if !w.Has("previewTranslation") || StrCompare(w["previewTranslation"], translated, true) != 0 {
+        w["translation"].Value := translated
+        w["previewTranslation"] := translated
     }
-    SendMessage(0xB1, 0, 0, control.Hwnd)
 }
 
 VocabGenerate(manual, forceRefresh := false) {
@@ -750,6 +765,7 @@ VocabSaveSettings(data, state) {
         _vocabWindow["language"].Text := target "  →  " translation
         if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0 {
             _vocabWindow["rows"] := []
+            _vocabWindow["exampleVariants"] := Map()
             VocabRenderRows()
         }
         VocabCloseModal(data["gui"])
