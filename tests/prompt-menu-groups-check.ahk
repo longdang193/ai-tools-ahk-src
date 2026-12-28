@@ -138,6 +138,9 @@ try {
     InitConfig()
     InitPopupMenu()
     gen1 := GetConfigGeneration()
+    CheckEqual("initial Ask shortcut uses legacy default", GetActiveConfigSnapshot()["hotkeys"]["ask_hotkey"], "^!+m")
+    syncedAskKeys := []
+    SetHotkeySyncCallback((keys) => (syncedAskKeys.Push(keys["ask_hotkey"]), Map("ok", true)))
     CheckEqual("boolean reload_on_change=false normalized", _reload_on_change, false)
     CheckEqual("boolean debug=false normalized", _debug, false)
     CheckEqual("wait cursor disabled by default", IsWaitCursorEnabled(), false)
@@ -150,7 +153,7 @@ try {
     InitPopupMenu()
     _reviewActive := true
     FileDelete(reloadPath)
-    reloadIni2 := "[settings]`ndefault_mode=mode_a`nreload_on_change=false`ndebug=true`nwait_cursor=true`n"
+    reloadIni2 := "[settings]`ndefault_mode=mode_a`nreload_on_change=false`ndebug=true`nwait_cursor=true`nask_hotkey=^!+F9`n"
     reloadIni2 .= "[mode_a]`nendpoint=http://127.0.0.1/v1`nmodel=m1`n"
     reloadIni2 .= "[popup_menu]`nprompt_beta`n"
     reloadIni2 .= "[prompt_beta]`nprompt=Beta prompt`nmenu_text=Beta`n"
@@ -167,6 +170,8 @@ try {
     CheckEqual("reloaded menu updated", JoinArray(GetPopupMenuPromptNames(), ","), "prompt_beta")
     CheckEqual("reloaded wait_cursor opt-in enabled", IsWaitCursorEnabled(), true)
     CheckEqual("reloaded debug=true active", _debug, true)
+    CheckEqual("reload sync receives configured Ask binding", syncedAskKeys[1], "^!+F9")
+    CheckEqual("active snapshot records configured Ask binding", GetActiveConfigSnapshot()["hotkeys"]["ask_hotkey"], "^!+F9")
     menuStateFlags := DllCall("GetMenuState", "ptr", _iMenu.Handle, "uint", 0, "uint", 0x400, "uint")
     CheckEqual("reloaded menu preserves displayResponse check mark", (menuStateFlags & 0x8) != 0, true)
 
@@ -195,6 +200,7 @@ try {
     _configPinned := false
     _displayResponse := false
     _debug := false
+    SetHotkeySyncCallback("")
     _reloadHooks := ""
     ReloadSettingsCache()
     if FileExist(reloadPath)

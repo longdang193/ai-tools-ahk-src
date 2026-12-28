@@ -251,7 +251,8 @@ BuildConfigSnapshot(filePath, strictValidation := true) {
         "menu_hotkey", values.Has("settings.menu_hotkey") ? Trim(String(values["settings.menu_hotkey"])) : "",
         "hotkey_1_prompt", values.Has("settings.hotkey_1_prompt") ? Trim(String(values["settings.hotkey_1_prompt"])) : "",
         "mine_hotkey", values.Has("settings.mine_hotkey") ? Trim(String(values["settings.mine_hotkey"])) : "^!m",
-        "cancel_hotkey", values.Has("settings.cancel_hotkey") ? Trim(String(values["settings.cancel_hotkey"])) : "^!Escape"
+        "cancel_hotkey", values.Has("settings.cancel_hotkey") ? Trim(String(values["settings.cancel_hotkey"])) : "^!Escape",
+        "ask_hotkey", values.Has("settings.ask_hotkey") ? Trim(String(values["settings.ask_hotkey"])) : "^!+m"
     )
 
     ; Never replace an existing shortcut on upgrade, including modifier-order aliases.
@@ -267,6 +268,15 @@ BuildConfigSnapshot(filePath, strictValidation := true) {
         if hotkeys["cancel_hotkey"] != "" && NormalizeMineHotkey(hotkeys[name]) = NormalizeMineHotkey(hotkeys["cancel_hotkey"]) {
             diagnostics.Push("Cancel request shortcut conflicts with " name "; use Cancel AI or the tray menu instead.")
             hotkeys["cancel_hotkey"] := ""
+        }
+    }
+
+    ; The Ask shortcut is new; preserve every existing prompt, Mine and
+    ; cancellation binding, including equivalent modifier-order aliases.
+    for _, name in ["hotkey_1", "hotkey_2", "menu_hotkey", "mine_hotkey", "cancel_hotkey"] {
+        if hotkeys["ask_hotkey"] != "" && NormalizeMineHotkey(hotkeys[name]) = NormalizeMineHotkey(hotkeys["ask_hotkey"]) {
+            diagnostics.Push("Ask & Mine shortcut conflicts with " name "; use Ask & Mine in the menu instead.")
+            hotkeys["ask_hotkey"] := ""
         }
     }
 

@@ -33,6 +33,8 @@ try {
     FileAppend("[settings]`ndefault_mode=mode_mock`nmenu_hotkey=^+k`n[mode_mock]`nmodel=mock`nendpoint=http://127.0.0.1:1/v1/chat/completions`n[popup_menu]`n", SETTINGS_FILE, "UTF-8")
     snapshot := BuildConfigSnapshot(SETTINGS_FILE)
     Check("default hotkey", snapshot["hotkeys"]["mine_hotkey"], "^!m")
+    Check("default Ask shortcut", snapshot["hotkeys"]["ask_hotkey"], "^!+m")
+    CheckAskShortcutConfig(SETTINGS_FILE ".ask.ini")
     Check("default cancel shortcut", snapshot["hotkeys"]["cancel_hotkey"], "^!Escape")
     Check("idle cancellation disabled", CanCancelActiveRequest(), false)
     Check("human-readable cancel shortcut", FormatCancellationHotkey("^!Escape"), "Ctrl+Alt+Esc")
@@ -187,6 +189,38 @@ try {
     }
 }
 ExitApp(exitCode)
+
+CheckAskShortcutConfig(path) {
+    ; Build each snapshot from a fresh synthetic INI, so no case can
+    ; accidentally inherit a prior collision.
+    try {
+        for _, name in ["hotkey_1", "hotkey_2", "menu_hotkey", "mine_hotkey", "cancel_hotkey"] {
+            settings := "[settings]`ndefault_mode=mode_mock`nhotkey_1_prompt=prompt_fixture`n" name "=+!^m`n[mode_mock]`nmodel=fixture`n[prompt_fixture]`nprompt=Fixture`n[popup_menu]`n"
+            if FileExist(path)
+                FileDelete(path)
+            FileAppend(settings, path, "UTF-8-RAW")
+            snapshot := BuildConfigSnapshot(path)
+            Check("valid collision configuration " name, snapshot["errors"].Length, 0)
+            Check("Ask collision disabled with " name, snapshot["hotkeys"]["ask_hotkey"], "")
+            Check("existing " name " preserved", snapshot["hotkeys"][name], "+!^m")
+            found := false
+            for _, warning in snapshot["diagnostics"]
+                if InStr(warning, "Ask & Mine shortcut conflicts with " name)
+                    found := true
+            Check("Ask collision diagnostic " name, found, true)
+        }
+        FileDelete(path)
+        FileAppend("[settings]`ndefault_mode=mode_mock`nask_hotkey=^!+F9`n[mode_mock]`nmodel=fixture`n[popup_menu]`n", path, "UTF-8-RAW")
+        Check("custom Ask shortcut", BuildConfigSnapshot(path)["hotkeys"]["ask_hotkey"], "^!+F9")
+        IniWrite("", path, "settings", "ask_hotkey")
+        Check("explicit blank Ask disables shortcut", BuildConfigSnapshot(path)["hotkeys"]["ask_hotkey"], "")
+        IniWrite("^!+F8", path, "settings", "ask_hotkey")
+        Check("next snapshot resolves changed Ask shortcut", BuildConfigSnapshot(path)["hotkeys"]["ask_hotkey"], "^!+F8")
+    } finally {
+        if FileExist(path)
+            FileDelete(path)
+    }
+}
 
 Check(name, actual, expected) {
     global checks

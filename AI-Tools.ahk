@@ -160,8 +160,8 @@ CreateFirstRunSettings(settingsFile, templateFile, apiKey, defaultMode, apiKeyFi
             FileDelete(setupTempFile)
     }
 }
-global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "", "mine_hotkey", "", "cancel_hotkey", "")
-global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu, "mine_hotkey", VocabMine, "cancel_hotkey", CancelActiveRequest)
+global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "", "mine_hotkey", "", "cancel_hotkey", "", "ask_hotkey", "")
+global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu, "mine_hotkey", VocabMine, "cancel_hotkey", CancelActiveRequest, "ask_hotkey", VocabAsk)
 
 OnExit(HandleApplicationExit)
 SetHotkeySyncCallback(SyncApplicationHotkeys)
@@ -191,7 +191,7 @@ ApplyInitialHotkeys() {
     global _registeredHotkeys, _hotkeyHandlers, MSGBOX_ERROR
     for hkName, handler in _hotkeyHandlers {
         try {
-            hkVal := (hkName = "mine_hotkey" || hkName = "cancel_hotkey") ? GetActiveConfigSnapshot()["hotkeys"][hkName] : Trim(String(GetSetting("settings", hkName, "")))
+            hkVal := (hkName = "mine_hotkey" || hkName = "cancel_hotkey" || hkName = "ask_hotkey") ? GetActiveConfigSnapshot()["hotkeys"][hkName] : Trim(String(GetSetting("settings", hkName, "")))
             if (hkVal != "") {
                 try {
                     SetApplicationHotkey(hkName, hkVal, handler, true)

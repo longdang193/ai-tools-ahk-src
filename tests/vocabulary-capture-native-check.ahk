@@ -2,6 +2,7 @@
 #SingleInstance Off
 #Warn All, Off
 #Include ..\lib\VocabularySelection.ahk
+#Include ..\lib\_jxon.ahk
 
 if A_Args.Length && A_Args[1] = "fixture" {
     g := Gui("+AlwaysOnTop", "Vocabulary Capture synthetic UIA fixture")
@@ -64,8 +65,29 @@ try {
             throw Error("Production entry point failed to start.")
         if !WinActive("ahk_id " hwnd)
             throw Error("Fixture no longer foreground; refusing to send test hotkey.")
+        ; Leave ask_hotkey absent to exercise the exact new default.
+        statsUrl := "http://127.0.0.1:" Trim(FileRead(portPath))
+        clipSequence := DllCall("GetClipboardSequenceNumber", "UInt")
+        Send("^!+m")
+        askPopup := WinWait("AI Tools · Vocabulary Capture ahk_pid " appPid, , 5)
+        if !askPopup
+            throw Error("Default Ctrl+Alt+Shift+M did not open Ask.")
+        if !InStr(WinGetText("ahk_id " askPopup), "Question or situation")
+            throw Error("Default shortcut opened the wrong mode.")
+        askSource := ControlGetHwnd("Edit1", "ahk_id " askPopup)
+        if ControlGetText(askSource) != ""
+            throw Error("Ask shortcut unexpectedly captured the source selection.")
+        if DllCall("GetClipboardSequenceNumber", "UInt") != clipSequence
+            throw Error("Ask shortcut touched the clipboard.")
+        stats := ReadMockStats(statsUrl)
+        if stats["ai"] != 0 || stats["adds"] != 0
+            throw Error("Ask shortcut generated or exported without confirmation.")
+        FileAppend("PASS default Ctrl+Alt+Shift+M opens blank Ask, zero clipboard or AI actions`n", "*")
+        WinActivate("ahk_id " hwnd)
+        if !WinWaitActive("ahk_id " hwnd, , 2)
+            throw Error("Fixture no longer foreground before testing Mine.")
         Send("^!+{F12}")
-        popup := WinWait("AI Tools · Vocabulary Capture ahk_pid " appPid, , 5)
+        popup := WinWaitActive("AI Tools · Vocabulary Capture ahk_pid " appPid, , 5)
         if !popup
             throw Error("Production shortcut did not open mining popup.")
         if !InStr(WinGetText("ahk_id " popup), expected)
@@ -114,7 +136,11 @@ try {
         }
         if !modeButton || !sourceCtrl
             throw Error("Native Ask mode switch or original input was not found.")
-        PostMessage(0xF5, 0, 0, modeButton)
+        WinActivate("ahk_id " hwnd)
+        if !WinWaitActive("ahk_id " hwnd, , 2)
+            throw Error("Fixture not foreground before Ask shortcut.")
+        clipSequence := DllCall("GetClipboardSequenceNumber", "UInt")
+        Send("^!+m")
         started := A_TickCount
         while !InStr(WinGetText("ahk_id " popup), "Question or situation") {
             if A_TickCount - started > 2000
@@ -123,7 +149,20 @@ try {
         }
         if ControlGetText(sourceCtrl) != ""
             throw Error("Ask mode unexpectedly copied the selected source.")
+        if DllCall("GetClipboardSequenceNumber", "UInt") != clipSequence
+            throw Error("Repeated Ask shortcut touched clipboard.")
         ControlSetText("How do I confirm the train direction?", sourceCtrl)
+        WinActivate("ahk_id " hwnd)
+        if !WinWaitActive("ahk_id " hwnd, , 2)
+            throw Error("Fixture not foreground before reopening Ask draft.")
+        Send("^!+m")
+        if !WinWaitActive("ahk_id " popup, , 2)
+            throw Error("Ask shortcut could not reopen draft.")
+        if ControlGetText(sourceCtrl) != "How do I confirm the train direction?"
+            throw Error("Reopening Ask lost its draft.")
+        if ReadMockStats(statsUrl)["ask"] != 0
+            throw Error("Draft was submitted before explicit Generate.")
+        FileAppend("PASS repeated Ask shortcut reopens draft without generating`n", "*")
         PostMessage(0xF5, 0, 0, generate)
         started := A_TickCount
         while !InStr(WinGetText("ahk_id " popup), "3 result(s)") {
@@ -134,6 +173,7 @@ try {
         if !InStr(WinGetText("ahk_id " popup), "Entschuldigung, in welche Richtung")
             throw Error("Production preview did not use a generated example.")
         FileAppend("PASS production Ask & Mine mode and generated example`n", "*")
+
 
     }
 } catch as e {
@@ -154,3 +194,15 @@ try {
         try FileDelete(path)
 }
 ExitApp(exitCode)
+
+ReadMockStats(baseUrl) {
+    req := ComObject("WinHttp.WinHttpRequest.5.1")
+    req.SetTimeouts(1000, 1000, 1000, 1000)
+    req.Open("POST", baseUrl, false)
+    req.SetRequestHeader("Content-Type", "application/json")
+    req.Send('{"action":"testStats","version":6}')
+    if req.Status != 200
+        throw Error("Mock stats request failed.")
+    body := req.ResponseText
+    return Jxon_Load(&body)["result"]
+}

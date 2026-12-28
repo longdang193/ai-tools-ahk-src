@@ -39,11 +39,18 @@ VocabAskFromMenu(*) {
 }
 
 VocabAskAfterMenu(deadline) {
-    global _popupMenuOpen, _vocabWindow
+    global _popupMenuOpen
     if _popupMenuOpen && A_TickCount < deadline {
         SetTimer(VocabAskAfterMenu.Bind(deadline), -30)
         return
     }
+    VocabAsk()
+}
+
+; Unlike Mine, Ask opens a question directly and never captures the source
+; window or clipboard. Reopening Ask preserves its current draft and results.
+VocabAsk(*) {
+    global _vocabWindow
     if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
     try {
@@ -51,7 +58,7 @@ VocabAskAfterMenu(deadline) {
             _vocabWindow["gui"].Show()
             _vocabWindow["source"].Focus()
         } else {
-            VocabShow(Map(), true)
+            VocabShow(Map(), true, false)
         }
     } catch as e
         MsgBox("Vocabulary Capture: " e.Message)
