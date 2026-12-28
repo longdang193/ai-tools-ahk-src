@@ -613,7 +613,7 @@ InitPopupMenu() {
 
     configuration := GetPopupMenuConfiguration()
     AddPromptMenuEntries(newMenu, configuration["entries"])
-    global _vocabMenuHandler
+    global _vocabMenuHandler, _vocabAskMenuHandler
     if IsSet(_vocabMenuHandler) && IsObject(_vocabMenuHandler) {
         label := "&M - Mine vocabulary"
         for _, entry in configuration["entries"] {
@@ -624,6 +624,8 @@ InitPopupMenu() {
         }
         newMenu.Add()
         newMenu.Add(label, _vocabMenuHandler)
+        if IsSet(_vocabAskMenuHandler) && IsObject(_vocabAskMenuHandler)
+            newMenu.Add("Ask && Mine", _vocabAskMenuHandler)
     }
     _iMenu := newMenu
 }

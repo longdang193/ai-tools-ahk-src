@@ -71,6 +71,20 @@ try {
     raw["entries"][1]["example"] := "Wrong sentence."
     ExpectError("reject changed sentence", (*) => VocabParseReply(VocabJson(raw), sentence))
     raw["entries"][1]["example"] := sentence
+    question := "How do I confirm the train direction?"
+    askRaw := Map("entries", [Map("expression", "in welche Richtung", "meaning", "which direction", "example", "In welche Richtung geht es?", "translation", "Which direction?", "source_spans", [Map("text", "In welche Richtung")])])
+    askRows := VocabParseReply(VocabJson(askRaw), question, true)
+    Check("Ask example is generated", askRows[1]["example"], "In welche Richtung geht es?")
+    Check("Ask example spans validated", VocabExampleHtml(askRows[1]), '<b data-vocab-capture="1">In welche Richtung</b> geht es?')
+    ExpectError("capture mode still rejects generated examples", (*) => VocabParseReply(VocabJson(askRaw), question))
+    askRaw["entries"][1]["source_spans"] := [Map("text", "train")]
+    Check("Ask rejects spans from question", VocabParseReply(VocabJson(askRaw), question, true)[1]["ranges"].Length, 0)
+    askRaw["entries"][1]["example"] := question
+    ExpectError("Ask rejects question copied as example", (*) => VocabParseReply(VocabJson(askRaw), question, true))
+    askPrompt := VocabAskPrompt(question, "German", "Vietnamese")
+    Check("Ask prompt question envelope", InStr(askPrompt, '"question_or_situation"') > 0, true)
+    Check("Ask prompt respects configured languages", InStr(askPrompt, "German for expression and generated example, and Vietnamese for meaning and translation") > 0, true)
+    Check("Ask request cache isolated", VocabCacheKey(question,"","","German","English","mode",1,true) != VocabCacheKey(question,"","","German","English","mode",1), true)
     Check("exact request not broader phrase", VocabClosestEntries([Map("expression", "gut nach Hause kommen"), Map("expression", "kommen")], "kommen")[1]["expression"], "kommen")
     Check("typo corrected", VocabClosestEntries([Map("expression", "kommen")], "kommn")[1]["expression"], "kommen")
     ExpectError("unrelated closest match rejected", (*) => VocabClosestEntries([Map("expression", "gut nach Hause kommen")], "kommen"))

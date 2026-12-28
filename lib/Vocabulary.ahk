@@ -1,5 +1,6 @@
 ﻿; Vocabulary.ahk - reusable native AHK window.
 global _vocabMenuHandler := VocabFromMenu
+global _vocabAskMenuHandler := VocabAskFromMenu
 global _vocabWindow := ""
 global _vocabCache := Map()
 global _vocabState := ""
@@ -30,6 +31,30 @@ VocabFromMenu(*) {
     ; Defer until Windows releases menu focus; never capture the mining popup.
     ClearPendingCaptureContext()
     SetTimer(VocabCaptureFromMenu.Bind(target, prior, A_TickCount + 500), -1)
+}
+
+VocabAskFromMenu(*) {
+    ClearPendingCaptureContext()
+    SetTimer(VocabAskAfterMenu.Bind(A_TickCount + 500), -1)
+}
+
+VocabAskAfterMenu(deadline) {
+    global _popupMenuOpen, _vocabWindow
+    if _popupMenuOpen && A_TickCount < deadline {
+        SetTimer(VocabAskAfterMenu.Bind(deadline), -30)
+        return
+    }
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+        return
+    try {
+        if IsObject(_vocabWindow) && _vocabWindow["ask"] {
+            _vocabWindow["gui"].Show()
+            _vocabWindow["source"].Focus()
+        } else {
+            VocabShow(Map(), true)
+        }
+    } catch as e
+        MsgBox("Vocabulary Capture: " e.Message)
 }
 
 VocabCaptureFromMenu(target, prior, deadline) {
@@ -88,24 +113,43 @@ VocabEnsureState() {
     return _vocabState
 }
 
-VocabShow(source) {
+VocabShow(source, ask := false, autoGenerate := true) {
     global _vocabWindow
     state := VocabEnsureState()
     if !IsObject(_vocabWindow)
         _vocabWindow := VocabBuildWindow()
     w := _vocabWindow
-    w["source"].Value := source.Get("sentence", "")
+    if w["ask"] != ask
+        w["drafts"][w["ask"] ? "ask" : "mine"] := w["source"].Value
+    w["ask"] := ask
+    w["heading"].Text := ask ? "Ask && Mine" : "Mine vocabulary"
+    w["modeButton"].Text := ask ? "Mine sentence" : "Ask && Mine"
+    w["sourceLabel"].Text := ask ? "Question or situation" : "Original sentence"
+    w["request"].Visible := !ask
+    w["enrich"].Visible := !ask
+    w["source"].Value := source.Get("sentence", w["drafts"].Get(ask ? "ask" : "mine", ""))
+    w["resultSource"] := ""
     w["selected"] := source.Get("selected", "")
     w["verified"] := source.Get("verified", false)
     w["request"].Value := ""
     w["rows"] := []
     w["language"].Text := state["target"] "  →  " state["translation"]
-    w["status"].Text := source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
-        : (w["verified"] ? "Sentence recovered. Ready to mine." : "Check or enter the full original sentence before generating.")
+    w["status"].Text := ask ? "Describe a situation or ask how to say something. Generate when ready."
+        : (source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
+        : (w["verified"] ? "Sentence recovered. Ready to mine." : "Check or enter the full original sentence before generating."))
     VocabRenderRows()
     w["gui"].Show("w710 h625")
-    if w["verified"] && !ParseBooleanValue(GetSetting("settings", "confirm_before_send", true), true)
+    if ask
+        w["source"].Focus()
+    if !ask && autoGenerate && w["verified"] && !ParseBooleanValue(GetSetting("settings", "confirm_before_send", true), true)
         VocabGenerate(false)
+}
+
+VocabSwitchMode(*) {
+    global _vocabWindow
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+        return
+    VocabShow(Map(), !_vocabWindow["ask"], false)
 }
 
 VocabBuildWindow() {
@@ -113,12 +157,13 @@ VocabBuildWindow() {
     g.BackColor := "F5F6F9"
     g.SetFont("s10", "Segoe UI")
     g.SetFont("s16 Bold")
-    g.AddText("x18 y14 w440 h30", "Mine vocabulary")
+    heading := g.AddText("x18 y14 w277 h30", "Mine vocabulary")
     g.SetFont("s10 Norm")
     language := g.AddText("x18 y48 w490 h22", "")
+    modeButton := g.AddButton("x340 y16 w158 h32", "Ask && Mine")
     settings := g.AddButton("x506 y16 w88 h32", "Settings")
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
-    g.AddText("x18 y76 w650", "Original sentence")
+    sourceLabel := g.AddText("x18 y76 w650", "Original sentence")
     source := g.AddEdit("x18 y98 w674 h95 WantTab Wrap", "")
     generate := g.AddButton("x18 y202 w132 h33 Default", "Generate")
     regenerate := g.AddButton("x158 y202 w116 h33", "Regenerate")
@@ -142,7 +187,9 @@ VocabBuildWindow() {
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
         "list", list, "example", example, "exampleLabel", exampleLabel, "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel,
-        "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false)
+        "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "selected", "", "verified", false,
+        "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel)
+    modeButton.OnEvent("Click", VocabSwitchMode)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
@@ -165,12 +212,20 @@ VocabInvalidateSource() {
     if !IsObject(_vocabWindow)
         return
     w := _vocabWindow
-    if w["rows"].Length && StrCompare(Trim(w["source"].Value), w["rows"][1]["example"], true) != 0 {
+    if w["rows"].Length && !VocabRowsCurrent(w) {
         w["rows"] := []
         w["verified"] := false
-        w["status"].Text := "Source changed. Generate vocabulary again."
+        w["status"].Text := w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again."
         VocabRenderRows()
     }
+}
+
+VocabRowsCurrent(w) {
+    if !w["rows"].Length
+        return false
+    if w["ask"]
+        return StrCompare(Trim(w["source"].Value), w["resultSource"], true) = 0
+    return StrCompare(Trim(w["source"].Value), w["rows"][1]["example"], true) = 0
 }
 
 VocabRenderRows() {
@@ -262,8 +317,11 @@ VocabGenerate(manual, forceRefresh := false) {
     }
     w := _vocabWindow, state := VocabEnsureState()
     source := Trim(w["source"].Value)
-    if source = "" || StrLen(source) > 4000 {
-        w["status"].Text := "Enter the original sentence (up to 4,000 characters)."
+    ask := w["ask"]
+    if manual && ask
+        return
+    if source = "" || StrLen(source) > (ask ? 1800 : 4000) {
+        w["status"].Text := ask ? "Enter a question or situation (up to 1,800 characters)." : "Enter the original sentence (up to 4,000 characters)."
         return
     }
     requested := manual ? Trim(w["request"].Value) : ""
@@ -272,26 +330,27 @@ VocabGenerate(manual, forceRefresh := false) {
         return
     }
     ; A captured anchor is only valid if it remains in the reviewed source.
-    selected := InStr(source, w["selected"], true) ? w["selected"] : ""
+    selected := !ask && InStr(source, w["selected"], true) ? w["selected"] : ""
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
-    key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration())
+    key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration(), ask)
     ; Regenerate deliberately bypasses a warm cache; leave its prior result intact
     ; until a new response is successfully validated and accepted.
     cached := forceRefresh ? "" : VocabCacheGet(_vocabCache, key)
     if IsObject(cached) {
-        VocabAcceptRows(w, cached, manual, source, true)
+        VocabAcceptRows(w, cached, manual, source, true, ask)
         return
     }
-    prompt := VocabPrompt(source, state["target"], state["translation"], requested, selected)
+    prompt := ask ? VocabAskPrompt(source, state["target"], state["translation"]) : VocabPrompt(source, state["target"], state["translation"], requested, selected)
     _running := true
     _activeWin := w["gui"].Hwnd
     _requestMetrics := ""
-    w["status"].Text := forceRefresh ? "Regenerating vocabulary…" : "Generating vocabulary…"
+    w["status"].Text := ask ? (forceRefresh ? "Regenerating expressions..." : "Generating expressions...")
+        : (forceRefresh ? "Regenerating vocabulary..." : "Generating vocabulary...")
     w["pending"] := true
     w["cancel"].Enabled := true
     try {
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),
-            VocabResult.Bind(w, source, requested, key, manual), VocabRequestCancelled.Bind(w))
+            VocabResult.Bind(w, source, requested, key, manual, ask), VocabRequestCancelled.Bind(w))
     } catch as e {
         w["status"].Text := "Unable to generate: " e.Message
         w["pending"] := false
@@ -321,25 +380,25 @@ VocabCheckGeneration() {
     }
 }
 
-VocabResult(w, source, requested, key, manual, text, truncated) {
+VocabResult(w, source, requested, key, manual, ask, text, truncated) {
     global _vocabCache
     w["pending"] := false
     w["cancel"].Enabled := false
     try {
         if truncated
             throw Error("Provider output was truncated. Increase the mining token limit.")
-        entries := VocabParseReply(text, source)
+        entries := VocabParseReply(text, source, ask)
         if manual
             entries := VocabClosestEntries(entries, requested)
         VocabCachePut(_vocabCache, key, entries)
-        VocabAcceptRows(w, entries, manual, source)
+        VocabAcceptRows(w, entries, manual, source, false, ask)
     } catch as e
         w["status"].Text := "No usable response: " e.Message
 }
 
-VocabAcceptRows(w, entries, manual, source, cached := false) {
-    if StrCompare(Trim(w["source"].Value), source, true) != 0 {
-        w["status"].Text := "Source changed; result cached. Generate for the current text."
+VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
+    if w["ask"] != ask || StrCompare(Trim(w["source"].Value), source, true) != 0 {
+        w["status"].Text := "Input changed; result cached. Generate for the current text."
         return
     }
     if manual {
@@ -362,6 +421,7 @@ VocabAcceptRows(w, entries, manual, source, cached := false) {
     } else {
         w["rows"] := entries.Clone()
     }
+    w["resultSource"] := source
     w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "")
     VocabRenderRows()
 }
@@ -405,9 +465,14 @@ VocabAddSelectedWith(caller) {
         state := VocabEnsureState(), dest := VocabDestination(state)
         source := Trim(w["source"].Value)
         ; Snapshot exactly the highlighted entries, not the entire list.
-        for _, index in selected {
-            if StrCompare(source, w["rows"][index]["example"], true) != 0
-                throw Error("Source changed. Generate vocabulary again.")
+        if w["ask"] {
+            if !VocabRowsCurrent(w)
+                throw Error("Question changed. Generate expressions again.")
+        } else {
+            for _, index in selected {
+                if StrCompare(source, w["rows"][index]["example"], true) != 0
+                    throw Error("Source changed. Generate vocabulary again.")
+            }
         }
         originalQueue := state["queue"].Clone()
         try {

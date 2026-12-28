@@ -103,6 +103,38 @@ try {
         }
         FileAppend("PASS production global cancellation shortcut, source foreground `n", "*")
 
+        ; The same production window offers Ask & Mine directly, with no source capture.
+        modeButton := 0, sourceCtrl := 0
+        for _, ctrl in WinGetControlsHwnd("ahk_id " popup) {
+            label := ControlGetText(ctrl)
+            if label = "Ask && Mine"
+                modeButton := ctrl
+            if label = expected
+                sourceCtrl := ctrl
+        }
+        if !modeButton || !sourceCtrl
+            throw Error("Native Ask mode switch or original input was not found.")
+        PostMessage(0xF5, 0, 0, modeButton)
+        started := A_TickCount
+        while !InStr(WinGetText("ahk_id " popup), "Question or situation") {
+            if A_TickCount - started > 2000
+                throw Error("Production Ask mode did not open.")
+            Sleep(25)
+        }
+        if ControlGetText(sourceCtrl) != ""
+            throw Error("Ask mode unexpectedly copied the selected source.")
+        ControlSetText("How do I confirm the train direction?", sourceCtrl)
+        PostMessage(0xF5, 0, 0, generate)
+        started := A_TickCount
+        while !InStr(WinGetText("ahk_id " popup), "3 result(s)") {
+            if A_TickCount - started > 6500
+                throw Error("Production Ask generation did not return three results.")
+            Sleep(50)
+        }
+        if !InStr(WinGetText("ahk_id " popup), "Entschuldigung, in welche Richtung")
+            throw Error("Production preview did not use a generated example.")
+        FileAppend("PASS production Ask & Mine mode and generated example`n", "*")
+
     }
 } catch as e {
     FileAppend("FAIL: " e.Message "`n" e.Stack "`n", "**")

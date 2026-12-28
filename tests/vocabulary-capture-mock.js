@@ -1,7 +1,7 @@
 // Disposable loopback fixture: never calls a real AI service or Anki.
 const http = require("node:http");
 const fs = require("node:fs");
-const stats = { ai: 0, adds: 0, fields: null, dense: 0, words: [], failWord: "" };
+const stats = { ai: 0, adds: 0, fields: null, dense: 0, ask: 0, words: [], failWord: "" };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", chunk => body += chunk);
@@ -23,7 +23,18 @@ const server = http.createServer((req, res) => {
         const entries = context.requested
           ? [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("Zweifel", "doubts", ["Zweifel"])]
           : [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("sich herausstellen", "to turn out", ["stellte", "sich", "heraus"])];
-        if (context.source.startsWith("Mit seinem selbst gebauten")) {
+        if (context.mode === "ask") {
+          if (context.source !== undefined || context.selected !== undefined || !context.question_or_situation || !message.includes("generated example"))
+            throw new Error("Ask must send the question alone with generated-example guidance");
+          stats.ask++;
+          const generated = (expression, meaning, example, translation, span) => ({expression, meaning, example, translation, source_spans: [{text: span, occurrence: 1}]});
+          const askEntries = [
+            generated("In welche Richtung f\u00e4hrt dieser Zug?", "Which direction is this train going?", "Entschuldigung, in welche Richtung f\u00e4hrt dieser Zug?", "Excuse me, which direction is this train going?", "in welche Richtung f\u00e4hrt dieser Zug"),
+            generated("F\u00e4hrt dieser Zug nach ...?", "Does this train go to ...?", "F\u00e4hrt dieser Zug nach Berlin?", "Does this train go to Berlin?", "F\u00e4hrt dieser Zug nach"),
+            generated("Ist das der richtige Zug nach ...?", "Is this the right train to ...?", "Ist das der richtige Zug nach Dresden?", "Is this the right train to Dresden?", "der richtige Zug nach")
+          ];
+          result = {choices: [{message: {content: JSON.stringify({entries: askEntries})}, finish_reason: "stop"}]};
+        } else if (context.source.startsWith("Mit seinem selbst gebauten")) {
           // Reproduce the user's singleton cache, then a richer fresh response.
           if (!message.includes("ENTIRE original sentence") || !message.includes("3-8 distinct learnable entries") || !message.includes("independently useful content words"))
             throw new Error("Missing whole-sentence coverage guidance");
