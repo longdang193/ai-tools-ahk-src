@@ -54,6 +54,18 @@ All five German learning and writing modes open in a separate response window (`
 
 Auto-select hotkeys (`hotkey_1`, `hotkey_2`) optional and blank by default in `settings.ini.default`.
 
+### Mine vocabulary (Anki Desktop)
+
+Select a word or phrase in a reading app, browser or chat window, then press **Ctrl+Alt+M**. Alternatively, open the existing **Ctrl+Shift+K** prompt menu and choose **Mine vocabulary** (M, when available). No existing prompt shortcuts change. If a custom hotkey already uses Ctrl+Alt+M, the mining shortcut is skipped rather than replacing it. Configure or disable it with `mine_hotkey` in `[settings]`.
+
+1. Review the recovered original sentence and choose **Generate vocabulary**. With Review Before Send disabled, a verified full sentence is generated on invocation. Windows UI Automation reads a bounded range around the actual selection without changing it. When context is unavailable, the existing capture-only clipboard fallback supplies the selected text for review; otherwise paste the sentence manually. No invented context or background screen scanning.
+2. Select a result to see its meaning, original sentence (verified spans in bold), and sentence translation. **+ Add expression** corrects and enriches a typed expression in the same source; close matches appear in the existing results list.
+3. In **Settings**, choose target and translation languages. With Anki Desktop running and [AnkiConnect](https://ankiweb.net/shared/info/2055492159) installed, select an existing deck, note type, and exactly four distinct fields. No new note types or fields are created.
+4. Select an entry and click **+ Add to Anki**. Only the four mapped fields are populated, with escaped HTML and semantic bolding in the example. Anki's duplicate check runs before adding. If Anki is unavailable, the entry stays pending; **Export list** allows retrying pending entries, removing a local row, or clearing the list without deleting Anki notes. A timed-out add that may have succeeded is marked uncertain and is never retried automatically.
+
+The mining popup is reused. AI uses the existing provider/API settings (optionally override `mode`, model parameters or the token limit in `[vocabulary_capture]`); no extra API key is required. The in-memory cache reuses up to 32 exact source/language/provider/configuration/request combinations, and is cleared by exiting the script. Mining settings and the export list are retained locally in the ignored `vocabulary-capture.local.json` beside `settings.ini`. This file contains vocabulary text, not API credentials. AI requests send only the reviewed sentence and requested expression to the configured provider, while AnkiConnect is restricted to local loopback. Custom-rendered or protected applications may not provide the source sentence.
+
+
 
 ## Options
 

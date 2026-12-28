@@ -1,4 +1,4 @@
-﻿; ai-tools-ahk - AutoHotkey scripts for AI tools
+; ai-tools-ahk - AutoHotkey scripts for AI tools
 ; https://github.com/ecornell/ai-tools-ahk
 ; MIT License
 
@@ -17,6 +17,9 @@
 #Include "lib/Selection.ahk"
 #Include "lib/UI.ahk"
 #Include "lib/API.ahk"
+#Include "lib/VocabularySelection.ahk"
+#Include "lib/VocabularyCore.ahk"
+#Include "lib/Vocabulary.ahk"
 
 Persistent
 SendMode "Input"
@@ -157,8 +160,8 @@ CreateFirstRunSettings(settingsFile, templateFile, apiKey, defaultMode, apiKeyFi
             FileDelete(setupTempFile)
     }
 }
-global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "")
-global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu)
+global _registeredHotkeys := Map("hotkey_1", "", "hotkey_2", "", "menu_hotkey", "", "mine_hotkey", "")
+global _hotkeyHandlers := Map("hotkey_1", RunAutoPrompt, "hotkey_2", RunPopupMenuWithSelection, "menu_hotkey", RunPopupMenu, "mine_hotkey", VocabMine)
 
 OnExit(HandleApplicationExit)
 SetHotkeySyncCallback(SyncApplicationHotkeys)
@@ -188,7 +191,7 @@ ApplyInitialHotkeys() {
     global _registeredHotkeys, _hotkeyHandlers, MSGBOX_ERROR
     for hkName, handler in _hotkeyHandlers {
         try {
-            hkVal := Trim(String(GetSetting("settings", hkName, "")))
+            hkVal := hkName = "mine_hotkey" ? GetActiveConfigSnapshot()["hotkeys"]["mine_hotkey"] : Trim(String(GetSetting("settings", hkName, "")))
             if (hkVal != "") {
                 try {
                     HotKey(hkVal, handler, "On")

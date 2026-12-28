@@ -13,6 +13,9 @@
     "lib/Selection.ahk",
     "lib/UI.ahk",
     "lib/Utils.ahk",
+    "lib/Vocabulary.ahk",
+    "lib/VocabularyCore.ahk",
+    "lib/VocabularySelection.ahk",
     "lib/_Cursor.ahk",
     "lib/_MD2HTML.ahk",
     "lib/_jxon.ahk",
@@ -25,6 +28,7 @@
   "forbiddenPatterns": [
     "^settings\\.ini$",
     "^settings\\.ini\\.(?!default$).+$",
+    "^vocabulary-capture\\.local\\.json(?:\\..+)?$",
     "\\.log$",
     "\\.result$",
     "(^|/)\\.env(\\..+)?$",

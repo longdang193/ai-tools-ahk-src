@@ -6,3 +6,6 @@ AI-Tools.exe
 nul
 
 .worktrees/
+
+vocabulary-capture.local.json
+vocabulary-capture.local.json.*.tmp

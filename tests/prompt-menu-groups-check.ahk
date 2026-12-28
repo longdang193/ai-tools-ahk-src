@@ -10,6 +10,7 @@
 #Include ..\lib\UI.ahk
 
 SETTINGS_FILE := A_Temp "\ai-tools-prompt-menu-groups-check-" A_TickCount ".ini"
+fixtureSettingsFile := SETTINGS_FILE
 DEBUG_LOG_FILE := A_Temp "\ai-tools-pmg-debug-" A_TickCount ".log"
 _debug := false
 dispatched := []
@@ -360,8 +361,8 @@ try {
         CheckEqual("production German submenu has all five learning modes", DllCall("GetMenuItemCount", "ptr", submenuHandle), 5)
     }
 } catch as e {
-    if FileExist(SETTINGS_FILE) && InStr(SETTINGS_FILE, A_Temp)
-        FileDelete(SETTINGS_FILE)
+    if FileExist(fixtureSettingsFile)
+        FileDelete(fixtureSettingsFile)
     if FileExist(DEBUG_LOG_FILE)
         FileDelete(DEBUG_LOG_FILE)
     if FileExist(A_ScriptDir "\prompt-menu-groups-check.result")
@@ -370,8 +371,8 @@ try {
     ExitApp(1)
 }
 
-if FileExist(SETTINGS_FILE) && InStr(SETTINGS_FILE, A_Temp)
-    FileDelete(SETTINGS_FILE)
+if FileExist(fixtureSettingsFile)
+    FileDelete(fixtureSettingsFile)
 if FileExist(DEBUG_LOG_FILE)
     FileDelete(DEBUG_LOG_FILE)
 if FileExist(A_ScriptDir "\prompt-menu-groups-check.result")

@@ -30,6 +30,8 @@ hotkey_1        =
 hotkey_1_prompt = prompt_prompt_rewrite
 hotkey_2        =
 menu_hotkey     = ^+k
+; Vocabulary Capture (blank disables the shortcut; menu still available)
+mine_hotkey     = ^!m
  
 ;------------------------------------------------------------------------------
 ; Misc. Settings
@@ -353,3 +355,10 @@ notepad.exe={End}^{Up}^+{Down}+{Left}
 [selection_class]
 
 [selection_title]
+
+
+; Optional mining-specific provider/model override. Existing provider credentials are reused.
+[vocabulary_capture]
+; mode=mode_gemini
+max_tokens=3000
+temperature=0.2

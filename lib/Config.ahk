@@ -249,8 +249,17 @@ BuildConfigSnapshot(filePath, strictValidation := true) {
         "hotkey_1", values.Has("settings.hotkey_1") ? Trim(String(values["settings.hotkey_1"])) : "",
         "hotkey_2", values.Has("settings.hotkey_2") ? Trim(String(values["settings.hotkey_2"])) : "",
         "menu_hotkey", values.Has("settings.menu_hotkey") ? Trim(String(values["settings.menu_hotkey"])) : "",
-        "hotkey_1_prompt", values.Has("settings.hotkey_1_prompt") ? Trim(String(values["settings.hotkey_1_prompt"])) : ""
+        "hotkey_1_prompt", values.Has("settings.hotkey_1_prompt") ? Trim(String(values["settings.hotkey_1_prompt"])) : "",
+        "mine_hotkey", values.Has("settings.mine_hotkey") ? Trim(String(values["settings.mine_hotkey"])) : "^!m"
     )
+
+    ; Never replace an existing shortcut on upgrade, including modifier-order aliases.
+    for _, name in ["hotkey_1", "hotkey_2", "menu_hotkey"] {
+        if hotkeys["mine_hotkey"] != "" && NormalizeMineHotkey(hotkeys[name]) = NormalizeMineHotkey(hotkeys["mine_hotkey"]) {
+            diagnostics.Push("Vocabulary Capture shortcut conflicts with " name "; use Mine vocabulary in the menu instead.")
+            hotkeys["mine_hotkey"] := ""
+        }
+    }
 
     if (strictValidation && parsed["readable"]) {
         if !parsed["sections"].Has("settings") {
@@ -532,4 +541,18 @@ FormatDiagnosticsSummary(diagnostics) {
     if (diagnostics.Length == 1)
         return diagnostics[1]
     return diagnostics[1] "`n(+" (diagnostics.Length - 1) " more warning(s); enable debug=true for full log)"
+}
+
+
+; Compare the normal Ctrl/Alt/Shift/Win shortcut spelling independent of order.
+NormalizeMineHotkey(key) {
+    key := StrLower(Trim(key))
+    if !RegExMatch(key, "^([~*$<>^!+#]*)(.+)$", &m)
+        return key
+    normal := ""
+    for _, symbol in ["^", "!", "+", "#"] {
+        if InStr(m[1], symbol)
+            normal .= symbol
+    }
+    return normal m[2]
 }

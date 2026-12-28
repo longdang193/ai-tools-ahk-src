@@ -1,0 +1,115 @@
+﻿#Requires AutoHotkey v2.0
+#Warn All, Off
+#Include ..\lib\_jxon.ahk
+#Include ..\lib\_Cursor.ahk
+#Include ..\lib\_MD2HTML.ahk
+#Include ..\lib\Utils.ahk
+#Include ..\lib\Config.ahk
+#Include ..\lib\Selection.ahk
+#Include ..\lib\UI.ahk
+#Include ..\lib\API.ahk
+#Include ..\lib\VocabularySelection.ahk
+#Include ..\lib\VocabularyCore.ahk
+#Include ..\lib\Vocabulary.ahk
+
+root := A_Temp "\vocab-loopback-" A_TickCount "-" DllCall("GetCurrentProcessId", "uint")
+DirCreate(root)
+SETTINGS_FILE := root "\settings.ini"
+DEBUG_LOG_FILE := root "\debug.log"
+portFile := root "\port.txt"
+DEFAULT_MAX_TOKENS := 1000
+DEFAULT_TEMPERATURE := 0.7
+DEFAULT_TOP_P := 1
+DEFAULT_API_TIMEOUT := 5
+DEFAULT_CONNECT_TIMEOUT := 1
+DEFAULT_SEND_TIMEOUT := 1
+HTTP_RESOLVE_TIMEOUT := 1000
+WAIT_TOOLTIP_UPDATE_INTERVAL := 500
+TOOLTIP_CLEAR_DELAY := 1000
+MSGBOX_ERROR := 16
+MIN_TEXT_LENGTH := 1
+MAX_TEXT_LENGTH := 16000
+checks := 0
+pid := 0
+try {
+    Run('node "' A_ScriptDir '\vocabulary-capture-mock.js" "' portFile '"', , "Hide", &pid)
+    start := A_TickCount
+    while !FileExist(portFile) {
+        if A_TickCount - start > 5000
+            throw Error("Mock server failed to start.")
+        Sleep(25)
+    }
+    endpoint := "http://127.0.0.1:" Trim(FileRead(portFile))
+    FileAppend("[settings]`ndefault_mode=mode_mock`ndefault_api_key=test-only-key`nconfirm_before_send=true`nmax_retries=0`n[mode_mock]`nmodel=fixture`nendpoint=" endpoint "/v1/chat/completions`n", SETTINGS_FILE, "UTF-8-RAW")
+    _vocabState := VocabNewState()
+    _vocabState["deck"] := "Scratch", _vocabState["model"] := "Scratch Type"
+    _vocabState["fields"] := ["Word", "Meaning", "Example", "Translation"]
+    sentence := "Obwohl ich anfangs Zweifel hatte, stellte sich die Entscheidung im Nachhinein als richtig heraus."
+    w := VocabBuildWindow()
+    _vocabWindow := w
+    w["source"].Value := sentence
+    w["selected"] := "Zweifel"
+
+    ; Run actual async shared provider path, structured response callback and reusable native result list.
+    VocabGenerate(false)
+    WaitResult()
+    Check("native suggestions", w["list"].GetCount(), 2)
+    Check("source selection retained", w["source"].Value, sentence)
+    Check("mock provider called once", VocabAnkiRequest(endpoint, "testStats")["ai"], 1)
+    VocabGenerate(false)
+    Check("cached result avoids second request", VocabAnkiRequest(endpoint, "testStats")["ai"], 1)
+
+    ; The real add-entry handler uses the real WinHTTP API adapter, but a disposable endpoint.
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("exactly one note write", stats["adds"], 1)
+    Check("example emphasis exported", InStr(stats["fields"]["Example"], '<b data-vocab-capture="1">Zweifel hatte</b>') > 0, true)
+    Check("queue durably marked added", VocabLoadState()["queue"][1]["status"], "added")
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    Check("repeat manual click deduplicated", VocabAnkiRequest(endpoint, "testStats")["adds"], 1)
+
+    w["request"].Value := "Zweifel"
+    VocabGenerate(true)
+    WaitResult()
+    Check("manual exact expression listed first", w["rows"][1]["expression"], "Zweifel")
+    Check("manual result integrated with initial results", w["list"].GetCount(), 3)
+    Check("two actual requests total", VocabAnkiRequest(endpoint, "testStats")["ai"], 2)
+
+    w["source"].Value := "A different sentence."
+    VocabInvalidateSource()
+    Check("changed source clears stale rows", w["list"].GetCount(), 0)
+    Check("same GUI remains allocated", w["gui"].Hwnd, _vocabWindow["gui"].Hwnd)
+    w["gui"].Destroy()
+    FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
+} catch as e {
+    FileAppend("FAIL: " e.Message "`n" e.Stack "`n", "**")
+    ExitApp(1)
+} finally {
+    if pid
+        try ProcessClose(pid)
+    for _, path in [SETTINGS_FILE, DEBUG_LOG_FILE, portFile, VocabStatePath()] {
+        if FileExist(path)
+            try FileDelete(path)
+    }
+    try DirDelete(root)
+}
+ExitApp(0)
+
+Check(name, actual, expected) {
+    global checks
+    if actual != expected
+        throw Error(name ": expected " expected ", got " actual)
+    checks++
+}
+
+WaitResult() {
+    global _running, _vocabWindow
+    start := A_TickCount
+    while _running {
+        if A_TickCount - start > 8000
+            throw Error("Mock provider request timed out.")
+        Sleep(25)
+    }
+    if _vocabWindow.Get("pending", false)
+        throw Error("Structured provider failed: " _vocabWindow["status"].Text)
+}

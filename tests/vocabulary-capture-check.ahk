@@ -1,0 +1,196 @@
+﻿#Requires AutoHotkey v2.0
+#Warn All, Off
+#Include ..\lib\_jxon.ahk
+#Include ..\lib\_Cursor.ahk
+#Include ..\lib\_MD2HTML.ahk
+#Include ..\lib\Utils.ahk
+#Include ..\lib\Config.ahk
+#Include ..\lib\Selection.ahk
+#Include ..\lib\UI.ahk
+#Include ..\lib\API.ahk
+#Include ..\lib\VocabularySelection.ahk
+#Include ..\lib\VocabularyCore.ahk
+#Include ..\lib\Vocabulary.ahk
+
+SETTINGS_FILE := A_Temp "\ahk-vocab-test-" A_TickCount ".ini"
+stateFile := SETTINGS_FILE ".json"
+DEBUG_LOG_FILE := SETTINGS_FILE ".log"
+DEFAULT_MAX_TOKENS := 1000
+DEFAULT_TEMPERATURE := 0.7
+DEFAULT_TOP_P := 1.0
+DEFAULT_API_TIMEOUT := 5
+DEFAULT_CONNECT_TIMEOUT := 1
+DEFAULT_SEND_TIMEOUT := 1
+HTTP_RESOLVE_TIMEOUT := 1000
+WAIT_TOOLTIP_UPDATE_INTERVAL := 500
+TOOLTIP_CLEAR_DELAY := 1000
+MSGBOX_ERROR := 16
+MIN_TEXT_LENGTH := 1
+MAX_TEXT_LENGTH := 16000
+checks := 0
+try {
+    FileAppend("[settings]`ndefault_mode=mode_mock`nmenu_hotkey=^+k`n[mode_mock]`nmodel=mock`nendpoint=http://127.0.0.1:1/v1/chat/completions`n[popup_menu]`n", SETTINGS_FILE, "UTF-8")
+    snapshot := BuildConfigSnapshot(SETTINGS_FILE)
+    Check("default hotkey", snapshot["hotkeys"]["mine_hotkey"], "^!m")
+    FileAppend("`n[settings]`nhotkey_1=!^m`nhotkey_1_prompt=prompt_test`n[prompt_test]`nprompt=test`n", SETTINGS_FILE, "UTF-8")
+    Check("preserve existing alias shortcut", BuildConfigSnapshot(SETTINGS_FILE)["hotkeys"]["mine_hotkey"], "")
+    sentence := "Obwohl ich anfangs Zweifel hatte, stellte sich die Entscheidung im Nachhinein als richtig heraus."
+    capture := VocabSentenceAt("Vorher. Obwohl ich anfangs ", "Zweifel", " hatte, stellte sich die Entscheidung im Nachhinein als richtig heraus. Danach.", true, true)
+    Check("recover exact sentence", capture["sentence"], sentence)
+    Check("verified context", capture["verified"], true)
+    Check("fragment not verified", VocabSentenceAt("fangs ", "Zweifel", " hatte", false, false)["verified"], false)
+    Check("abbreviation", VocabSentenceAt("Dr. Anna hat ", "Zweifel", " daran. Ende.", true, true)["sentence"], "Dr. Anna hat Zweifel daran.")
+    Check("selected occurrence", VocabSentenceAt("Zweifel bleiben. Er hat ", "Zweifel", " daran.", true, true)["sentence"], "Er hat Zweifel daran.")
+    Check("isolated selection", VocabLooksComplete("gut"), false)
+    Check("multi-sentence selection requires review", VocabSentenceAt("", "First sentence. Second sentence.", "", true, true)["verified"], false)
+    Check("case-sensitive literal", VocabExactOccurrence("Vorfall Vorfälle", "Vorfall", 2), 0)
+
+    raw := Map("entries", [
+        Map("expression", "Zweifel haben", "meaning", "to have doubts", "example", sentence, "translation", "Although I initially had doubts.", "source_spans", [Map("text", "Zweifel hatte", "occurrence", 1)]),
+        Map("expression", "sich herausstellen", "meaning", "to turn out", "example", sentence, "translation", "It turned out.", "source_spans", [Map("text", "stellte"), Map("text", "sich"), Map("text", "heraus")])
+    ])
+    rows := VocabParseReply(VocabJson(raw), sentence)
+    Check("2 entries", rows.Length, 2)
+    Check("inflected phrase", VocabExampleHtml(rows[1]), StrReplace(sentence, "Zweifel hatte", '<b data-vocab-capture="1">Zweifel hatte</b>'))
+    Check("split phrase", rows[2]["ranges"].Length, 3)
+    Check("split phrase final particle", InStr(VocabExampleHtml(rows[2]), '<b data-vocab-capture="1">heraus</b>') > 0, true)
+    Check("ambiguous token omitted", VocabResolveSpans("gut gut", [Map("text", "gut")]).Length, 0)
+    Check("validate repeated token ordinal", VocabResolveSpans("gut gut", [Map("text", "gut", "occurrence", 2)])[1]["start"], 5)
+    Check("substring not a word", VocabResolveSpans("Vorfall", [Map("text", "fall")]).Length, 0)
+    Check("unsafe markup escaped", VocabExampleHtml(Map("example", "<a>& gut", "ranges", [Map("start", 6, "length", 3)])), '&lt;a&gt;&amp; <b data-vocab-capture="1">gut</b>')
+    Check("literal boolean strings", VocabJson(["true", "false"]), '["true","false"]')
+    raw["entries"][1]["example"] := "Wrong sentence."
+    ExpectError("reject changed sentence", (*) => VocabParseReply(VocabJson(raw), sentence))
+    raw["entries"][1]["example"] := sentence
+    Check("exact request not broader phrase", VocabClosestEntries([Map("expression", "gut nach Hause kommen"), Map("expression", "kommen")], "kommen")[1]["expression"], "kommen")
+    Check("typo corrected", VocabClosestEntries([Map("expression", "kommen")], "kommn")[1]["expression"], "kommen")
+    ExpectError("unrelated closest match rejected", (*) => VocabClosestEntries([Map("expression", "gut nach Hause kommen")], "kommen"))
+
+    state := VocabNewState()
+    state["deck"] := "Scratch", state["model"] := "Scratch type", state["fields"] := ["Word", "Meaning", "Example", "Translation"]
+    dest := VocabDestination(state)
+    note := VocabMappedNote(rows[2], dest)
+    Check("four mapped fields only", note["fields"].Count, 4)
+    Check("no internal UUID tag", note["tags"][1], "vocab-mining")
+    Check("example has markup", InStr(note["fields"]["Example"], '<b data-vocab-capture="1">stellte</b>') > 0, true)
+    Check("word plain", note["fields"]["Word"], "sich herausstellen")
+    ExpectError("distinct field mapping", (*) => VocabValidateMapping(Map("deck","x","model","x","fields",["a","a","b","c"])))
+    row := Map("entry", rows[1], "destination", dest, "status", "pending")
+    state["queue"].Push(row)
+    VocabSaveState(state, stateFile)
+    restored := VocabLoadState(stateFile)
+    Check("persist ranges", restored["queue"][1]["entry"]["ranges"].Length, 1)
+    Check("dedup persistence", IsObject(VocabFindQueueRow(restored, rows[1], dest)), true)
+    actions := []
+    failAdd := false
+    failPreflight := false
+    Check("export success", VocabExportEntry(state, row, TestAnki, TestSave), true)
+    Check("added note id", row["noteId"], 123456)
+    Check("saved status", VocabLoadState(stateFile)["queue"][1]["status"], "added")
+    Check("one mutation", actions.Length, 3)
+    Check("added not repeated", VocabExportEntry(state, row, TestAnki, TestSave), false)
+    row["status"] := "pending"
+    failPreflight := true
+    ExpectError("duplicate preflight rejects", (*) => VocabExportEntry(state, row, TestAnki, TestSave))
+    Check("preflight leaves pending", row["status"], "pending")
+    failPreflight := false
+    failAdd := true
+    ExpectError("uncertain mutation", (*) => VocabExportEntry(state, row, TestAnki, TestSave))
+    Check("uncertain status", VocabLoadState(stateFile)["queue"][1]["status"], "uncertain")
+    Check("uncertain never automatically retried", VocabExportEntry(state, row, TestAnki, TestSave), false)
+    row["status"] := "sending"
+    VocabSaveState(state, stateFile)
+    Check("crash while sending", VocabLoadState(stateFile)["queue"][1]["status"], "uncertain")
+
+    cache := Map()
+    cachedKey := VocabCacheKey(sentence, "Zweifel", "", "German", "English", "mode", 1)
+    VocabCachePut(cache, cachedKey, rows)
+    Check("cache hit", VocabCacheGet(cache, cachedKey).Length, 2)
+    Check("translation language invalidates", VocabCacheGet(cache, VocabCacheKey(sentence, "Zweifel", "", "German", "Vietnamese", "mode", 1)), "")
+    loop 35
+        VocabCachePut(cache, String(A_Index), rows)
+    Check("bounded cache", cache.Count, 32)
+    Check("evicted cache", VocabCacheGet(cache, cachedKey), "")
+
+    ; Verify the structured handler receives raw text, never clipboard/paste.
+    seen := []
+    reply := VocabJson(raw)
+    handler := Map("resultHandler", (text, truncated) => seen.Push([text, truncated]))
+    _running := true
+    HandleResponse(VocabJson(Map("choices", [Map("message", Map("content", reply), "finish_reason", "stop")])), "mode_mock", "vocabulary_capture", "", "openai", handler)
+    Check("structured OpenAI callback", seen[1][1], reply)
+    Check("request guard released", _running, false)
+    _running := true
+    HandleResponse(VocabJson(Map("candidates", [Map("content", Map("parts", [Map("text", reply)]), "finishReason", "STOP")])), "mode_mock", "vocabulary_capture", "", "gemini", handler)
+    Check("structured Gemini callback", seen[2][1], reply)
+    Check("Gemini guard released", _running, false)
+    _running := true
+    HandleResponse(VocabJson(Map("choices", [Map("message", Map("content", reply), "finish_reason", "length")])), "mode_mock", "vocabulary_capture", "", "openai", handler)
+    Check("truncated flagged not pasted", seen[3][2], true)
+
+    ; Build actual native popup without showing or touching live Anki.
+    _vocabWindow := VocabBuildWindow()
+    _vocabWindow["rows"] := rows
+    VocabRenderRows()
+    Check("native result rows", _vocabWindow["list"].GetCount(), 2)
+    Check("native popup reuse", IsObject(_vocabWindow["gui"]), true)
+    if _vocabWindow["rich"] {
+        control := _vocabWindow["example"]
+        ; Read CHARFORMAT from a known emphasized substring.
+        start := rows[1]["ranges"][1]["start"] - 1
+        SendMessage(0xB1, start, start + 1, control.Hwnd)
+        cf := Buffer(92, 0)
+        NumPut("UInt", 92, cf)
+        SendMessage(0x43A, 1, cf.Ptr, control.Hwnd)
+        Check("rich edit bold", NumGet(cf, 8, "UInt") & 1, 1)
+    }
+    _vocabWindow["gui"].Destroy()
+    FileAppend("PASS " checks " vocabulary checks`n", "*")
+} catch as e {
+    FileAppend("FAIL: " e.Message " line " e.Line "`n" e.Stack "`n", "**")
+    ExitApp(1)
+} finally {
+    for _, path in [SETTINGS_FILE, stateFile, DEBUG_LOG_FILE] {
+        if FileExist(path)
+            try FileDelete(path)
+    }
+}
+ExitApp(0)
+
+Check(name, actual, expected) {
+    global checks
+    if actual != expected
+        throw Error(name ": expected " expected ", got " actual)
+    checks++
+}
+
+ExpectError(name, fn) {
+    global checks
+    try fn.Call()
+    catch {
+        checks++
+        return
+    }
+    throw Error(name ": expected error")
+}
+
+TestSave(state) {
+    global stateFile
+    VocabSaveState(state, stateFile)
+}
+
+TestAnki(action, params) {
+    global actions, failAdd, failPreflight
+    actions.Push(action)
+    switch action {
+        case "modelFieldNames":
+            return ["Word", "Meaning", "Example", "Translation", "Audio"]
+        case "canAddNotesWithErrorDetail":
+            return [Map("canAdd", !failPreflight)]
+        case "addNote":
+            if failAdd
+                throw Error("synthetic transport timeout")
+            return 123456
+    }
+    throw Error("Unexpected action")
+}

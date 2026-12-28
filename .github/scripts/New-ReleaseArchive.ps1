@@ -73,7 +73,7 @@ $dummySecretsCreated = [System.Collections.Generic.List[string]]::new()
 
 try {
     if ($VerifyPrivateFileExclusion) {
-        foreach ($dummyRel in @("settings.ini", "ci-test-secret.log")) {
+        foreach ($dummyRel in @("settings.ini", "vocabulary-capture.local.json", "ci-test-secret.log")) {
             $dummyFull = Join-Path $RepoRoot $dummyRel
             if (-not (Test-Path $dummyFull)) {
                 Set-Content -Path $dummyFull -Value "DUMMY_SECRET_DO_NOT_PACKAGE=1" -Encoding UTF8

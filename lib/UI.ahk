@@ -612,6 +612,18 @@ InitPopupMenu() {
 
     configuration := GetPopupMenuConfiguration()
     AddPromptMenuEntries(newMenu, configuration["entries"])
+    global _vocabMenuHandler
+    if IsSet(_vocabMenuHandler) && IsObject(_vocabMenuHandler) {
+        label := "&M - Mine vocabulary"
+        for _, entry in configuration["entries"] {
+            if entry["type"] != "separator" && StrLower(GetDeclaredMenuAccelerator(entry["label"])["key"]) = "m" {
+                label := "Mine vocabulary"
+                break
+            }
+        }
+        newMenu.Add()
+        newMenu.Add(label, _vocabMenuHandler)
+    }
     _iMenu := newMenu
 }
 

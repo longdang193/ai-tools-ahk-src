@@ -52,7 +52,7 @@ GetBodyParams(mode, promptName) {
     ; Load all parameters at once (leveraging cache)
     for _, key in paramKeys {
         modeVal := GetSetting(mode, key, "")
-        promptVal := GetSetting(promptName, key, "")
+        promptVal := GetSetting(promptName, key, promptName = "vocabulary_capture" && key = "max_tokens" ? 3000 : "")
         params[key] := (promptVal != "" && promptVal != key) ? promptVal : modeVal
     }
 
@@ -196,7 +196,7 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 }
 
 ;# Prepare and dispatch one asynchronous API request
-CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset) {
+CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset) {
     global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
     prepareStart := A_TickCount
     try {
@@ -266,6 +266,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
 
     context := Map(
         "mode", mode,
+        "resultHandler", IsSet(resultHandler) ? resultHandler : "",
         "promptName", promptName,
         "input", input,
         "apiInput", input,
@@ -566,6 +567,11 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
 
         if IsObject(_requestMetrics)
             _requestMetrics["parse_ms"] := A_TickCount - parseStart
+        ; Explicit structured consumer bypasses text formatting, popup and paste routes.
+        if IsObject(requestContext) && IsObject(requestContext.Get("resultHandler", "")) {
+            requestContext["resultHandler"].Call(text, responseTruncated)
+            return
+        }
         if (responseTruncated && MsgBox("The provider stopped at its output limit. The response may be incomplete. Continue?", "Incomplete response", "YesNo Icon!") = "No") {
             if IsObject(_requestMetrics)
                 _requestMetrics["outcome"] := "truncated_declined"
