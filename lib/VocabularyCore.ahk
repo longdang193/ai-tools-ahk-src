@@ -70,7 +70,7 @@ VocabPrompt(source, target, translation, requested := "", selected := "") {
     spec := "You are a vocabulary mining assistant. Return only a JSON object with an entries array, no Markdown. "
         . "The four string fields per entry are expression, meaning, example, translation. "
         . "Use " target " for expression and example, and " translation " for meaning and translation. "
-        . "Keep example exactly identical to the source text, including punctuation. For a multi-sentence source, use the whole passage or an exact contiguous excerpt of complete original sentences containing the expression. Never rewrite, join nonadjacent sentences, or invent missing context. Translate exactly the chosen example, and give source_spans relative to that example (not the whole passage). "
+        . "Keep example exactly identical to the source text, including punctuation. For a multi-sentence or semicolon-separated source, use the whole passage or an exact contiguous excerpt of complete original sentences or semicolon-separated clauses containing the expression. A semicolon separator may be retained or excluded at the end of an excerpt; never substitute a different punctuation mark. Never rewrite, join nonadjacent sentences, or invent missing context. Translate exactly the chosen example, and give source_spans relative to that example (not the whole passage). "
         . "Optional source_spans is an array of objects {text: exact source substring, occurrence: 1-based occurrence}. "
         . "Include every meaningful component as it actually occurs (including conjugated, inflected, and discontinuous forms); exclude unrelated words. "
         . "For example, sich herausstellen may align to separate source spans 'stellte', 'sich', 'heraus'; Zweifel haben to 'Zweifel hatte'. "
@@ -164,7 +164,7 @@ VocabValidateEntry(entry) {
 }
 
 ; Every example is still an exact source quote. Allow the renderer/model to
-; select a complete constituent sentence (or contiguous complete sentences)
+; select complete constituent sentences or semicolon-separated clauses
 ; from a reviewed passage without changing the source or its punctuation.
 ; Reuse the capture boundary logic rather than inventing a second splitter.
 VocabSourceExampleMatches(source, example, bounds := "") {

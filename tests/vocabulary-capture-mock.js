@@ -77,6 +77,15 @@ const server = http.createServer((req, res) => {
             generated("Ist das der richtige Zug nach ...?", "Is this the right train to ...?", "Ist das der richtige Zug nach Dresden?", "Is this the right train to Dresden?", "der richtige Zug nach")
           ];
           result = {choices: [{message: {content: JSON.stringify({entries: askEntries})}, finish_reason: "stop"}]};
+        } else if (context.source === "Wir warten auf den Zug; der Fahrplan hat sich geändert.") {
+          if (!message.includes("semicolon-separated clauses") || !message.includes("relative to that example"))
+            throw new Error("Missing semicolon source grounding guidance");
+          result = {choices: [{message: {content: JSON.stringify({entries: [
+            {expression: "auf den Zug warten", meaning: "to wait for the train", example: "Wir warten auf den Zug",
+              translation: "We are waiting for the train.", source_spans: [{text: "warten"}, {text: "auf den Zug"}]},
+            {expression: "der Fahrplan", meaning: "timetable", example: "der Fahrplan hat sich geändert.",
+              translation: "The timetable has changed.", source_spans: [{text: "Fahrplan"}]}
+          ]})}, finish_reason: "stop"}]};
         } else if (context.source.startsWith("Ich denke, die Leute sollten besser informiert werden.")) {
           if (!message.includes("exact contiguous excerpt") || !message.includes("relative to that example"))
             throw new Error("Missing multi-sentence source grounding guidance");

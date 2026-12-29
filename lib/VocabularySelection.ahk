@@ -103,13 +103,23 @@ VocabReadSelection(targetHwnd) {
 }
 
 ; Shared bounded sentence-boundary scan for capture and source validation.
-VocabNextSentenceBoundary(context, &pos) {
-    while (mPos := RegExMatch(context, "(*UCP)(?:[.!?…]+[”’»\x22\x27)\]]*(?=\s|$)|\R+)", &m, pos)) {
+VocabNextSentenceBoundary(context, &pos, reviewedSource := false) {
+    ; Reviewed text permits semicolon-delimited excerpts, including without
+    ; a following space; automatic UIA capture still keeps the whole sentence.
+    ; Both paths recognize German quotation marks and paired closers.
+    pattern := "(*UCP)(?:[.!?…]+[”’»“‘«\x22\x27)\]}]*(?=\s|$)|\R+" (reviewedSource ? "|;" : "") ")"
+    while (mPos := RegExMatch(context, pattern, &m, pos)) {
         end := mPos + m.Len - 1
         pos := end + 1
         if SubStr(m[0], 1, 1) = "." {
             prefix := SubStr(context, 1, mPos)
             if RegExMatch(prefix, "i)(?:\b(?:Dr|Prof|Mr|Mrs|Ms|St|Nr|bzw|ca|etc|usw|z|B|d|h|u|a|S|Abs|Abb)\.|(?:\b\p{L}\.){2,})$")
+                continue
+            ; A numbered German date is not a sentence boundary. Restrict
+            ; this exception to an actual day number and a full month name;
+            ; numbers at the end of real sentences still terminate normally.
+            if RegExMatch(prefix, "(?:^|\D)(?:0?[1-9]|[12]\d|3[01])\.$")
+                && RegExMatch(SubStr(context, end + 1), "i)^\s+(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b")
                 continue
         }
         return end
@@ -123,7 +133,7 @@ VocabSourceSentenceBounds(source) {
     starts := Map(), ends := Map()
     pos := 1, start := 1, len := StrLen(source)
     loop {
-        boundary := VocabNextSentenceBoundary(source, &pos)
+        boundary := VocabNextSentenceBoundary(source, &pos, true)
         end := boundary ? boundary : len
         segment := SubStr(source, start, end - start + 1)
         trimmed := Trim(segment, " `t`r`n")
@@ -131,6 +141,13 @@ VocabSourceSentenceBounds(source) {
             first := start + StrLen(segment) - StrLen(LTrim(segment, " `t`r`n"))
             starts[first] := true
             ends[first + StrLen(trimmed) - 1] := true
+            ; The separator can be retained or excluded at the end of an
+            ; exact source excerpt. Do not invent a replacement punctuation mark.
+            if boundary && SubStr(trimmed, -1) = ";" {
+                clauseText := RTrim(SubStr(trimmed, 1, -1), " `t`r`n")
+                if clauseText != ""
+                    ends[first + StrLen(clauseText) - 1] := true
+            }
         }
         if !boundary || boundary >= len
             break

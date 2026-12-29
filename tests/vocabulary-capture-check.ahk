@@ -165,6 +165,99 @@ try {
     passagePrompt := VocabPrompt(passage, "German", "English")
     Check("prompt permits exact constituent sentences", InStr(passagePrompt, "exact contiguous excerpt") > 0, true)
     Check("prompt requests local translation and spans", InStr(passagePrompt, "Translate exactly the chosen example") > 0 && InStr(passagePrompt, "relative to that example") > 0, true)
+    ; All returned examples must still be exact source quotes. The complete
+    ; semicolon sentence, either clause and its original punctuation are valid.
+    semiSource := "This is A; This is B"
+    semiRaw := Map("entries", [
+        Map("expression", "This is A", "meaning", "fixture A", "example", "This is A;",
+            "translation", "Fixture A.", "source_spans", [Map("text", "This is A")]),
+        Map("expression", "This is B", "meaning", "fixture B", "example", "This is B",
+            "translation", "Fixture B.", "source_spans", [Map("text", "This is B")])])
+    Check("entire semicolon source accepted", VocabSourceExampleMatches(semiSource, semiSource), true)
+    semiRows := VocabParseReply(VocabJson(semiRaw), semiSource)
+    Check("both exact semicolon clauses accepted", semiRows.Length, 2)
+    Check("left semicolon retained in exact example", semiRows[1]["example"], "This is A;")
+    Check("right clause retains exact source", semiRows[2]["example"], "This is B")
+    Check("left highlight uses local text", VocabExampleHtml(semiRows[1]), '<b data-vocab-capture="1">This is A</b>;')
+    Check("right highlight uses local text", VocabExampleHtml(semiRows[2]), '<b data-vocab-capture="1">This is B</b>')
+    semiRaw["entries"][1]["example"] := "This is A"
+    Check("left clause need not include separator", VocabParseReply(VocabJson(semiRaw), semiSource)[1]["example"], "This is A")
+    for _, altered in ["This is A.", "This is A, This is B", "this is A", "is A", "This is B.", "This is B; This is A"]
+        Check("changed or clipped semicolon excerpt rejected " A_Index, VocabSourceExampleMatches(semiSource, altered), false)
+    semiRaw["entries"][1]["example"] := "This is A."
+    ExpectError("mixed response still rejects invented punctuation", (*) => VocabParseReply(VocabJson(semiRaw), semiSource))
+    longSemi := "This is an apple; this is a banana; this is a cherry."
+    Check("adjacent semicolon clauses accepted", VocabSourceExampleMatches(longSemi, "This is an apple; this is a banana"), true)
+    Check("end semicolon can stay", VocabSourceExampleMatches(longSemi, "this is a banana;"), true)
+    Check("final clause keeps original period", VocabSourceExampleMatches(longSemi, "this is a cherry."), true)
+    Check("cannot remove actual ending period", VocabSourceExampleMatches(longSemi, "this is a cherry"), false)
+    Check("nonadjacent clauses rejected", VocabSourceExampleMatches(longSemi, "This is an apple; this is a cherry."), false)
+    Check("comma is not a new clause boundary", VocabSourceExampleMatches("This is an apple, and this is a banana.", "This is an apple"), false)
+    Check("natural period-delimited sentence still accepted", VocabSourceExampleMatches("This is an apple. This is a banana.", "This is an apple."), true)
+    Check("natural second sentence still accepted", VocabSourceExampleMatches("This is an apple. This is a banana.", "This is a banana."), true)
+    Check("newline-delimited excerpt stays valid", VocabSourceExampleMatches("This is A`nThis is B", "This is A"), true)
+    capture := VocabSentenceAt("Das ist ", "wichtig", "; es hilft.", true, true)
+    Check("semicolon does not shorten automatic sentence capture", capture["sentence"], "Das ist wichtig; es hilft.")
+    Check("capture remains verified", capture["verified"], true)
+    Check("prompt permits semicolon clauses", InStr(VocabPrompt(semiSource, "English", "German"), "semicolon-separated clauses") > 0, true)
+    ; Adversarial reviewed-source matrix: real German punctuation, exact
+    ; extraction, rejected non-boundary fragments, and repeated source text.
+    for _, fixture in [
+        ["standard z. B. abbreviation", "Ich mag z. B. Äpfel. Dann gehe ich.", "Ich mag z. B. Äpfel.", true],
+        ["no clipping after z. B.", "Ich mag z. B. Äpfel. Dann gehe ich.", "Äpfel.", false],
+        ["no clipping after Dr.", "Dr. Anna arbeitet heute. Morgen hat sie frei.", "Anna arbeitet heute.", false],
+        ["no clipping after bzw.", "Wir treffen uns heute bzw. morgen. Das passt.", "morgen.", false],
+        ["bzw. retained", "Wir treffen uns heute bzw. morgen. Das passt.", "Wir treffen uns heute bzw. morgen.", true],
+        ["decimal dot", "Es kostet 3.14 Euro. Das ist günstig.", "Es kostet 3.14 Euro.", true],
+        ["decimal dot not boundary", "Es kostet 3.14 Euro. Das ist günstig.", "14 Euro.", false],
+        ["German localized decimal", "Es kostet 1.234,56 Euro. Das ist teuer.", "Es kostet 1.234,56 Euro.", true],
+        ["thousands separator not boundary", "Es kostet 1.234,56 Euro. Das ist teuer.", "234,56 Euro.", false],
+        ["date retained", "Am 3. Januar beginnt der Kurs. Danach lernen wir.", "Am 3. Januar beginnt der Kurs.", true],
+        ["ordinal date not sentence boundary", "Am 3. Januar beginnt der Kurs. Danach lernen wir.", "Januar beginnt der Kurs.", false],
+        ["actual sentence can end with number", "Die Antwort lautet 42. Das ist richtig.", "Die Antwort lautet 42.", true],
+        ["ASCII ellipsis", "Er zögerte ... Dann sprach er.", "Er zögerte ...", true],
+        ["Unicode ellipsis", "Er zögerte… Dann sprach er.", "Er zögerte…", true],
+        ["question mark", "Ist er da? Ja! Jetzt geht es los.", "Ist er da?", true],
+        ["one-word exclamation", "Ist er da? Ja! Jetzt geht es los.", "Ja!", true],
+        ["combined punctuation", "Was?! Das kann nicht sein.", "Was?!", true],
+        ["German closing quotation", "Er fragt: „Kommst du?“ Dann wartet er.", "Er fragt: „Kommst du?“", true],
+        ["sentence after German quote", "Er fragt: „Kommst du?“ Dann wartet er.", "Dann wartet er.", true],
+        ["inverted guillemets", "Er fragt: »Kommst du?« Dann wartet er.", "Er fragt: »Kommst du?«", true],
+        ["English curly quotes", "He asks: “Are you coming?” Then he waits.", "He asks: “Are you coming?”", true],
+        ["German dialogue attribution not split", "„Kommst du?“, fragte er. Dann ging er.", "„Kommst du?“", false],
+        ["nested brackets", "Das ist seltsam (wirklich?!). Danach geht sie.", "Das ist seltsam (wirklich?!).", true],
+        ["square bracket closer", "Das ist seltsam [wirklich?!] Danach geht sie.", "Das ist seltsam [wirklich?!]", true],
+        ["brace closer", "Das ist seltsam {wirklich?!} Danach geht sie.", "Das ist seltsam {wirklich?!}", true],
+        ["CRLF blank paragraphs", "Er geht.`r`n`r`nSie kommt.", "Sie kommt.", true],
+        ["repeated identical sentence", "Er geht. Er geht. Sie kommt.", "Er geht.", true],
+        ["adjacent repeated sentences", "Er geht. Er geht. Sie kommt.", "Er geht. Er geht.", true],
+        ["semicolon without space before", "Er geht;sie kommt.", "Er geht", true],
+        ["semicolon without space after", "Er geht;sie kommt.", "sie kommt.", true],
+        ["quoted semicolon full exact source", "Er sagt: „Ich gehe; du bleibst.“ Danach geht er.", "Er sagt: „Ich gehe; du bleibst.“", true],
+        ["quoted left semicolon clause", "„Ich gehe; du bleibst.“", "„Ich gehe;", true],
+        ["quoted right semicolon clause", "„Ich gehe; du bleibst.“", "du bleibst.“", true],
+        ["colon fragment not accepted", "Er denkt: Das ist wichtig.", "Das ist wichtig.", false],
+        ["dash fragment not accepted", "Er geht – weil er müde ist.", "weil er müde ist.", false],
+        ["comma fragment not accepted", "Er geht, weil er müde ist.", "weil er müde ist.", false]
+    ] {
+        Check(fixture[1], VocabSourceExampleMatches(fixture[2], fixture[3]), fixture[4])
+    }
+    capture := VocabSentenceAt("Er fragt: „Kommst du?“ Dann ", "wartet", " er.", true, true)
+    Check("German close quote excludes preceding sentence in automatic capture", capture["sentence"], "Dann wartet er.")
+    Check("German quote capture remains verified", capture["verified"], true)
+    capture := VocabSentenceAt("Am 3. Januar beginnt der ", "Kurs", ". Danach lernen wir.", true, true)
+    Check("date no longer loses context in automatic capture", capture["sentence"], "Am 3. Januar beginnt der Kurs.")
+    Check("date capture remains verified", capture["verified"], true)
+    repeatRaw := Map("entries", [Map("expression", "gehen", "meaning", "to go", "example", "Er geht.",
+        "translation", "He goes.", "source_spans", [Map("text", "geht", "occurrence", 1)])])
+    Check("repeated identical source retains local highlight", VocabExampleHtml(VocabParseReply(VocabJson(repeatRaw), "Er geht. Er geht. Sie kommt.")[1]),
+        'Er <b data-vocab-capture="1">geht</b>.')
+    reflexSource := "Er stellte sich die Frage; später stellte sich alles als falsch heraus."
+    reflexRaw := Map("entries", [Map("expression", "sich herausstellen", "meaning", "to turn out",
+        "example", "später stellte sich alles als falsch heraus.", "translation", "Later everything turned out to be wrong.",
+        "source_spans", [Map("text", "stellte", "occurrence", 1), Map("text", "sich", "occurrence", 1), Map("text", "heraus", "occurrence", 1)])])
+    Check("discontinuous inflections remain local to selected clause", VocabExampleHtml(VocabParseReply(VocabJson(reflexRaw), reflexSource)[1]),
+        'später <b data-vocab-capture="1">stellte</b> <b data-vocab-capture="1">sich</b> alles als falsch <b data-vocab-capture="1">heraus</b>.')
     question := "How do I confirm the train direction?"
     askRaw := Map("entries", [Map("expression", "in welche Richtung", "meaning", "which direction", "example", "In welche Richtung geht es?", "translation", "Which direction?", "source_spans", [Map("text", "In welche Richtung")])])
     askRows := VocabParseReply(VocabJson(askRaw), question, true)

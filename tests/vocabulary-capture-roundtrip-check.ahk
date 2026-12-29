@@ -519,6 +519,46 @@ try {
     VocabInvalidateSource()
     Check("changed passage clears prior rows", w["list"].GetCount(), 0)
     Check("changed passage disables export", w["add"].Enabled, false)
+    ; Semicolon-separated clauses follow the same native and cache workflow,
+    ; preserving the literal clause text and translation without new punctuation.
+    semiSource := "Wir warten auf den Zug; der Fahrplan hat sich geändert."
+    w["source"].Value := semiSource
+    w["selected"] := ""
+    VocabInvalidateSource()
+    before := VocabAnkiRequest(endpoint, "testStats")
+    VocabGenerate(false)
+    WaitResult()
+    Check("semicolon response costs one request", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("semicolon source yields two native results", w["list"].GetCount(), 2)
+    Check("whole semicolon source stays visible", w["source"].Value, semiSource)
+    Check("semicolon rows are current", VocabRowsCurrent(w), true)
+    Check("left clause exactly quoted without separator", w["rows"][1]["example"], "Wir warten auf den Zug")
+    Check("right clause exactly quoted with original period", w["rows"][2]["example"], "der Fahrplan hat sich geändert.")
+    Check("left preview keeps both verified spans", VocabExampleHtml(w["rows"][1]),
+        'Wir <b data-vocab-capture="1">warten</b> <b data-vocab-capture="1">auf den Zug</b>')
+    VocabGenerate(false)
+    Check("semicolon cache avoids extra requests", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    VocabSelectAll()
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("both semicolon rows exported", stats["adds"], before["adds"]+2)
+    Check("right clause highlight exported", stats["fields"]["Example"],
+        'der <b data-vocab-capture="1">Fahrplan</b> hat sich geändert.')
+    Check("right clause translation exported", stats["fields"]["Translation"], "The timetable has changed.")
+    queue := VocabLoadState()["queue"]
+    Check("left exact clause persisted", queue[queue.Length-1]["entry"]["example"], "Wir warten auf den Zug")
+    Check("right exact clause persisted", queue[queue.Length]["entry"]["example"], "der Fahrplan hat sich geändert.")
+    w["source"].Value := w["rows"][2]["example"]
+    Check("edited semicolon source is stale even if exactly a row example", VocabRowsCurrent(w), false)
+    VocabInvalidateSource()
+    Check("editing source invalidates semicolon results", w["list"].GetCount(), 0)
+    Check("editing source disables stale export", w["add"].Enabled, false)
+    w["source"].Value := semiSource
+    VocabGenerate(false)
+    Check("return to exact original source reuses semicolon cache", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("cached left clause receipt remains confirmed", w["list"].GetText(1, 3), "Added")
+    Check("cached right clause receipt remains confirmed", w["list"].GetText(2, 3), "Added")
+    Check("cache reuse never adds notes", VocabAnkiRequest(endpoint, "testStats")["adds"], before["adds"]+2)
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {
