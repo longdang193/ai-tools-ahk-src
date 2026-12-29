@@ -426,6 +426,47 @@ try {
     Check("generated variant reverted meaning", VocabEffectiveEntry(w, 1)["meaning"], "to have doubts")
     Check("generated variant emphasis still valid", VocabExampleHtml(VocabEffectiveEntry(w, 1)), 'Ich <b data-vocab-capture="1">hatte</b> <b data-vocab-capture="1">Zweifel</b> an dem Plan.')
     Check("editing and example generation do not add notes", VocabAnkiRequest(endpoint, "testStats")["adds"], 8)
+    ; Exercise the screenshot phrase through the native New Example button
+    ; and actual shared WinHTTP provider path. No new retry or export is needed.
+    modalSource := "Ich würde sagen, ungefähr zwei Stunden sollten reichen."
+    w["source"].Value := modalSource
+    VocabInvalidateSource()
+    w["selected"] := "sollten reichen"
+    VocabGenerate(false)
+    WaitResult()
+    Check("modal source has exact phrase", w["rows"][1]["expression"], "sollten reichen")
+    Check("modal original sentence unchanged", w["rows"][1]["example"], modalSource)
+    before := VocabAnkiRequest(endpoint, "testStats")
+    VocabAnkiRequest(endpoint, "testSetExampleMode", Map("mode", "empty_spans"))
+    PostMessage(0xF5, 0, 0, w["newExample"].Hwnd)
+    Sleep(100)
+    WaitResult()
+    Check("empty metadata recovered via New example", VocabEffectiveEntry(w, 1)["example"], "Zwei Decken sollten reichen.")
+    Check("exact phrase recovered and bolded", VocabExampleHtml(VocabEffectiveEntry(w, 1)),
+        'Zwei Decken <b data-vocab-capture="1">sollten reichen</b>.')
+    Check("new example success feedback", InStr(w["status"].Text, "New example ready") > 0, true)
+    Check("recovery requires exactly one request", VocabAnkiRequest(endpoint, "testStats")["examples"], before["examples"] + 1)
+    VocabAnkiRequest(endpoint, "testSetExampleMode", Map("mode", "ambiguous_empty"))
+    PostMessage(0xF5, 0, 0, w["newExample"].Hwnd)
+    Sleep(100)
+    WaitResult()
+    Check("ambiguous response retains chosen example", VocabEffectiveEntry(w, 1)["example"], "Zwei Decken sollten reichen.")
+    Check("ambiguous response retains warning", InStr(w["status"].Text, "No usable example") > 0, true)
+    VocabAnkiRequest(endpoint, "testSetExampleMode", Map("mode", "split"))
+    PostMessage(0xF5, 0, 0, w["newExample"].Hwnd)
+    Sleep(100)
+    WaitResult()
+    Check("valid separated phrase accepted", VocabExampleHtml(VocabEffectiveEntry(w, 1)),
+        'Für den Ausflug <b data-vocab-capture="1">sollten</b> zwei Flaschen Wasser <b data-vocab-capture="1">reichen</b>.')
+    VocabAnkiRequest(endpoint, "testSetExampleMode", Map("mode", "bad_split"))
+    PostMessage(0xF5, 0, 0, w["newExample"].Hwnd)
+    Sleep(100)
+    WaitResult()
+    Check("invalid separated phrase retains warning", InStr(w["status"].Text, "No usable example") > 0, true)
+    Check("invalid separated phrase retains prior variant", VocabEffectiveEntry(w, 1)["example"], "Für den Ausflug sollten zwei Flaschen Wasser reichen.")
+    Check("no silent retries for rejected or recovered examples", VocabAnkiRequest(endpoint, "testStats")["examples"], before["examples"] + 4)
+    Check("no note writes while generating alternatives", VocabAnkiRequest(endpoint, "testStats")["adds"], before["adds"])
+    Check("original modal source remains exact", w["rows"][1]["example"], modalSource)
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {

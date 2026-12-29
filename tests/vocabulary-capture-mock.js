@@ -37,6 +37,16 @@ const server = http.createServer((req, res) => {
             case "sich herausstellen":
               [example, translation, spans] = ["Am Ende stellte sich der Verdacht als falsch heraus.", "In the end the suspicion turned out to be false.", ["stellte", "sich", "heraus"]];
               break;
+            case "sollten reichen":
+              if (stats.exampleMode === "ambiguous_empty")
+                [example, translation, spans] = ["Sollten reichen, sagtest du; zwei Decken sollten reichen.", "Should be enough, you said; two blankets should be enough.", []];
+              else if (stats.exampleMode === "split")
+                [example, translation, spans] = ["Für den Ausflug sollten zwei Flaschen Wasser reichen.", "Two bottles of water should be enough for the outing.", ["sollten", "reichen"]];
+              else if (stats.exampleMode === "bad_split")
+                [example, translation, spans] = ["Für das Picknick sollten drei Brote reichen.", "Three loaves should be enough for the picnic.", ["sollten reichen"]];
+              else
+                [example, translation, spans] = ["Zwei Decken sollten reichen.", "Two blankets should be enough.", ["sollten reichen"]];
+              break;
             case "Zweifel":
               [example, translation, spans] = ["Seine Zweifel waren berechtigt.", "His doubts were justified.", ["Zweifel"]];
               break;
@@ -53,6 +63,7 @@ const server = http.createServer((req, res) => {
             example, translation, source_spans: spans.map(text => ({text, occurrence: 1}))
           };
           if (stats.exampleMode === "invalid_spans") generated.source_spans = [{text: "not in sentence"}];
+          if (stats.exampleMode === "empty_spans") generated.source_spans = [];
           if (stats.exampleMode === "repeat") generated.example = context.original_example;
           result = {choices: [{message: {content: JSON.stringify(generated)}, finish_reason: "stop"}]};
         } else if (context.mode === "ask") {
@@ -66,6 +77,12 @@ const server = http.createServer((req, res) => {
             generated("Ist das der richtige Zug nach ...?", "Is this the right train to ...?", "Ist das der richtige Zug nach Dresden?", "Is this the right train to Dresden?", "der richtige Zug nach")
           ];
           result = {choices: [{message: {content: JSON.stringify({entries: askEntries})}, finish_reason: "stop"}]};
+        } else if (context.source.startsWith("Ich würde sagen, ungefähr zwei Stunden")) {
+          result = {choices: [{message: {content: JSON.stringify({entries: [
+            {expression: "sollten reichen", meaning: "should be enough", example: context.source,
+              translation: "I would say about two hours should be enough.",
+              source_spans: [{text: "sollten reichen", occurrence: 1}]}
+          ]})}, finish_reason: "stop"}]};
         } else if (context.source.startsWith("Mit seinem selbst gebauten")) {
           // Reproduce the user's singleton cache, then a richer fresh response.
           if (!message.includes("ENTIRE original sentence") || !message.includes("3-8 distinct learnable entries") || !message.includes("independently useful content words"))

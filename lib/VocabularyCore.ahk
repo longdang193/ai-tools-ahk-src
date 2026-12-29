@@ -138,12 +138,14 @@ VocabParseNewExample(text, entry, previous := "") {
     identity := VocabExampleIdentity(generated["example"])
     if identity = "" || identity = VocabExampleIdentity(entry["example"]) || (previous != "" && identity = VocabExampleIdentity(previous))
         throw Error("The AI did not provide a different example.")
-    spans := VocabResolveSpans(generated["example"], result.Get("source_spans", ""))
-    if !spans.Length && !result.Has("source_spans") {
-        p := VocabExactOccurrence(generated["example"], entry["expression"], 1, false)
-        if p && !VocabExactOccurrence(generated["example"], entry["expression"], 2, false)
-            spans := [Map("start", p, "length", StrLen(entry["expression"]))]
-    }
+    ; A unique whole-expression occurrence is direct evidence, even when
+    ; the provider omits, mangles, or only partially highlights that match.
+    ; For inflected, separated, or repeated expressions retain verified spans
+    ; from the provider. Never guess a partial or ambiguous occurrence.
+    p := VocabExactOccurrence(generated["example"], entry["expression"], 1, false)
+    spans := p && !VocabExactOccurrence(generated["example"], entry["expression"], 2, false)
+        ? [Map("start", p, "length", StrLen(entry["expression"]))]
+        : VocabResolveSpans(generated["example"], result.Get("source_spans", ""))
     if !spans.Length
         throw Error("The generated example has no verified expression highlight.")
     generated["ranges"] := spans

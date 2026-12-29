@@ -79,6 +79,41 @@ try {
     badExample["example"] := sentence "!"
     ExpectError("reject punctuation-only variant", (*) => VocabParseNewExample(VocabJson(badExample), rows[1]))
     alternativePrompt := VocabNewExamplePrompt(rows[1], sentence, "German", "Vietnamese")
+    ; A unique exact expression is independently verifiable even when the
+    ; provider gives empty, malformed, or partial source_spans.
+    modal := Map("expression", "sollten reichen", "meaning", "should be enough",
+        "example", "Ich würde sagen, ungefähr zwei Stunden sollten reichen.",
+        "translation", "I would say about two hours should be enough.")
+    modalRaw := Map("expression", modal["expression"], "example", "Zwei Decken sollten reichen.",
+        "translation", "Two blankets should be enough.")
+    modalHtml := 'Zwei Decken <b data-vocab-capture="1">sollten reichen</b>.'
+    Check("highlight recovered with absent spans", VocabExampleHtml(VocabParseNewExample(VocabJson(modalRaw), modal)), modalHtml)
+    for _, spans in [[], "invalid", [Map("text", "sollte reichen")], [Map("text", "Sollten reichen")],
+        [Map("text", "sollten reichen", "occurrence", 2)], [Map("text", "reichen")], [Map("text", "Decken")]] {
+        modalRaw["source_spans"] := spans
+        Check("exact phrase preferred over malformed or partial spans " A_Index,
+            VocabExampleHtml(VocabParseNewExample(VocabJson(modalRaw), modal)), modalHtml)
+    }
+    modalRaw["example"] := "Sollten reichen, sagtest du; zwei Decken sollten reichen."
+    modalRaw["source_spans"] := []
+    ExpectError("ambiguous phrase cannot be inferred", (*) => VocabParseNewExample(VocabJson(modalRaw), modal))
+    modalRaw["source_spans"] := [Map("text", "sollten reichen", "occurrence", 1)]
+    Check("explicit verified spans disambiguate repeated phrase", VocabExampleHtml(VocabParseNewExample(VocabJson(modalRaw), modal)),
+        'Sollten reichen, sagtest du; zwei Decken <b data-vocab-capture="1">sollten reichen</b>.')
+    modalRaw["source_spans"] := [Map("text", "sollten reichen", "occurrence", 2)]
+    ExpectError("invalid explicit highlight does not guess among repeated phrases", (*) => VocabParseNewExample(VocabJson(modalRaw), modal))
+    modalRaw["example"] := "Für den Ausflug sollten zwei Flaschen Wasser reichen."
+    modalRaw["source_spans"] := [Map("text", "sollten"), Map("text", "reichen")]
+    Check("separated modal spans preserved", VocabExampleHtml(VocabParseNewExample(VocabJson(modalRaw), modal)),
+        'Für den Ausflug <b data-vocab-capture="1">sollten</b> zwei Flaschen Wasser <b data-vocab-capture="1">reichen</b>.')
+    modalRaw["source_spans"] := [Map("text", "sollten reichen")]
+    ExpectError("noncontiguous phrase without valid spans still rejected", (*) => VocabParseNewExample(VocabJson(modalRaw), modal))
+    modalRaw["example"] := "Eine Stunde sollte reichen."
+    modalRaw["source_spans"] := [Map("text", "sollte reichen")]
+    Check("inflected modal span preserved", VocabExampleHtml(VocabParseNewExample(VocabJson(modalRaw), modal)),
+        'Eine Stunde <b data-vocab-capture="1">sollte reichen</b>.')
+    modalRaw["source_spans"] := []
+    ExpectError("inflected phrase without verified spans still rejected", (*) => VocabParseNewExample(VocabJson(modalRaw), modal))
     Check("one-entry alternative prompt uses both languages", InStr(alternativePrompt, "German for the example and Vietnamese") > 0, true)
     Check("alternative prompt includes exact expression and context", InStr(alternativePrompt, '"expression":"Zweifel haben"') > 0 && InStr(alternativePrompt, '"context"') > 0, true)
     Check("inflected phrase", VocabExampleHtml(rows[1]), StrReplace(sentence, "Zweifel hatte", '<b data-vocab-capture="1">Zweifel hatte</b>'))
