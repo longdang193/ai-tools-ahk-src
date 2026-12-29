@@ -77,6 +77,18 @@ const server = http.createServer((req, res) => {
             generated("Ist das der richtige Zug nach ...?", "Is this the right train to ...?", "Ist das der richtige Zug nach Dresden?", "Is this the right train to Dresden?", "der richtige Zug nach")
           ];
           result = {choices: [{message: {content: JSON.stringify({entries: askEntries})}, finish_reason: "stop"}]};
+        } else if (context.source.startsWith("Ich denke, die Leute sollten besser informiert werden.")) {
+          if (!message.includes("exact contiguous excerpt") || !message.includes("relative to that example"))
+            throw new Error("Missing multi-sentence source grounding guidance");
+          const first = "Ich denke, die Leute sollten besser informiert werden.";
+          const second = "Sie sollten wissen, wie eine Blutspende abläuft und warum sie wichtig ist.";
+          const quoted = (expression, meaning, example, translation, span) =>
+            ({expression, meaning, example, translation, source_spans: [{text: span, occurrence: 1}]});
+          const passageEntries = context.requested
+            ? [quoted("der Ablauf", "process", second, "They should know how blood donation works and why it matters.", "abläuft")]
+            : [quoted("informiert werden", "be informed", first, "I think people should be better informed.", "informiert werden"),
+               quoted("die Blutspende", "blood donation", second, "They should know how blood donation works and why it matters.", "Blutspende")];
+          result = {choices: [{message: {content: JSON.stringify({entries: passageEntries})}, finish_reason: "stop"}]};
         } else if (context.source.startsWith("Ich würde sagen, ungefähr zwei Stunden")) {
           result = {choices: [{message: {content: JSON.stringify({entries: [
             {expression: "sollten reichen", meaning: "should be enough", example: context.source,

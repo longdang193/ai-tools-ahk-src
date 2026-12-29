@@ -210,12 +210,12 @@ try {
     ; Persist every selected row before a possibly ambiguous add. Stop after the uncertain write.
     batchSource := "Der Fluss ist tief und das Ufer steil."
     w["source"].Value := batchSource
-    w["rows"] := []
+    batchRows := []
     for _, pair in [["der Fluss", "Fluss"], ["tief", "tief"], ["das Ufer", "Ufer"]] {
-        w["rows"].Push(Map("expression", pair[1], "meaning", pair[1], "example", batchSource, "translation", "The river is deep and the bank steep.",
+        batchRows.Push(Map("expression", pair[1], "meaning", pair[1], "example", batchSource, "translation", "The river is deep and the bank steep.",
             "ranges", VocabResolveSpans(batchSource, [Map("text", pair[2])])))
     }
-    VocabRenderRows()
+    VocabAcceptRows(w, batchRows, false, batchSource)
     VocabSelectAll()
     VocabAnkiRequest(endpoint, "testSetFail", Map("word", "tief"))
     VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
@@ -467,6 +467,58 @@ try {
     Check("no silent retries for rejected or recovered examples", VocabAnkiRequest(endpoint, "testStats")["examples"], before["examples"] + 4)
     Check("no note writes while generating alternatives", VocabAnkiRequest(endpoint, "testStats")["adds"], before["adds"])
     Check("original modal source remains exact", w["rows"][1]["example"], modalSource)
+    ; The exact screenshot passage exercises the real request and callback,
+    ; cache, result identity, manual merge, and selected export end-to-end.
+    firstSentence := "Ich denke, die Leute sollten besser informiert werden."
+    secondSentence := "Sie sollten wissen, wie eine Blutspende abläuft und warum sie wichtig ist."
+    passage := firstSentence " " secondSentence
+    w["source"].Value := passage
+    w["selected"] := ""
+    VocabInvalidateSource()
+    before := VocabAnkiRequest(endpoint, "testStats")
+    VocabGenerate(false)
+    WaitResult()
+    Check("passage provider called once", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("passage accepts both original sentences", w["list"].GetCount(), 2)
+    Check("entire original passage stays visible", w["source"].Value, passage)
+    Check("source identity uses passage rather than first row", VocabRowsCurrent(w), true)
+    Check("new example remains available for source excerpt", w["newExample"].Enabled, true)
+    w["list"].Modify(0, "-Select")
+    w["list"].Modify(2, "Select Focus")
+    VocabShowDetails()
+    Check("preview uses the actual containing sentence", w["previewText"], secondSentence)
+    Check("preview translation matches second sentence", w["translation"].Value, "They should know how blood donation works and why it matters.")
+    VocabGenerate(false)
+    Check("passage cache avoids additional request", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("cached entry keeps exact original sentence", w["rows"][2]["example"], secondSentence)
+    w["request"].Value := "der Ablauf"
+    VocabGenerate(true)
+    WaitResult()
+    Check("manual enrichment costs only one request", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+2)
+    Check("manual enrichment retains both constituent rows", w["list"].GetCount(), 3)
+    Check("manual result in second sentence kept", w["rows"][1]["example"], secondSentence)
+    Check("old first sentence not discarded", w["rows"][2]["example"], firstSentence)
+    Check("old second sentence not discarded", w["rows"][3]["example"], secondSentence)
+    w["list"].Modify(0, "-Select")
+    w["list"].Modify(2, "Select")
+    w["list"].Modify(3, "Select Focus")
+    VocabShowDetails()
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("selected notes from both sentences exported", stats["adds"], before["adds"]+2)
+    Check("first sentence export confirmed", w["list"].GetText(2, 3), "Added")
+    Check("second sentence export confirmed", w["list"].GetText(3, 3), "Added")
+    Check("second sentence exported exactly with local emphasis", stats["fields"]["Example"],
+        'Sie sollten wissen, wie eine <b data-vocab-capture="1">Blutspende</b> abläuft und warum sie wichtig ist.')
+    Check("export translation matches chosen sentence", stats["fields"]["Translation"], "They should know how blood donation works and why it matters.")
+    queue := VocabLoadState()["queue"]
+    Check("first constituent saved exactly", queue[queue.Length-1]["entry"]["example"], firstSentence)
+    Check("second constituent saved exactly", queue[queue.Length]["entry"]["example"], secondSentence)
+    w["source"].Value := secondSentence
+    Check("edited passage invalidates rows even if it equals a row example", VocabRowsCurrent(w), false)
+    VocabInvalidateSource()
+    Check("changed passage clears prior rows", w["list"].GetCount(), 0)
+    Check("changed passage disables export", w["add"].Enabled, false)
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {

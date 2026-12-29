@@ -129,6 +129,42 @@ try {
     raw["entries"][1]["example"] := "Wrong sentence."
     ExpectError("reject changed sentence", (*) => VocabParseReply(VocabJson(raw), sentence))
     raw["entries"][1]["example"] := sentence
+    ; Reproduce the user's two-sentence example, with distinct source-local examples.
+    firstSentence := "Ich denke, die Leute sollten besser informiert werden."
+    secondSentence := "Sie sollten wissen, wie eine Blutspende abläuft und warum sie wichtig ist."
+    passage := firstSentence " " secondSentence
+    multiRaw := Map("entries", [
+        Map("expression", "informiert werden", "meaning", "be informed", "example", firstSentence,
+            "translation", "I think people should be better informed.", "source_spans", [Map("text", "informiert werden")]),
+        Map("expression", "die Blutspende", "meaning", "blood donation", "example", secondSentence,
+            "translation", "They should know how blood donation works and why it matters.", "source_spans", [Map("text", "Blutspende")])])
+    passageRows := VocabParseReply(VocabJson(multiRaw), passage)
+    Check("multi-sentence source retains both entries", passageRows.Length, 2)
+    Check("first source constituent is exact", passageRows[1]["example"], firstSentence)
+    Check("second source constituent is exact", passageRows[2]["example"], secondSentence)
+    Check("second sentence span is local, not passage offset", VocabExampleHtml(passageRows[2]),
+        'Sie sollten wissen, wie eine <b data-vocab-capture="1">Blutspende</b> abläuft und warum sie wichtig ist.')
+    Check("second sentence faithful translation retained", passageRows[2]["translation"], multiRaw["entries"][2]["translation"])
+    Check("whole passage remains valid", VocabSourceExampleMatches(passage, passage), true)
+    Check("three-sentence contiguous excerpt is valid", VocabSourceExampleMatches("Das ist wichtig. " passage, passage), true)
+    Check("paragraph break retains source-local sentence", VocabSourceExampleMatches(firstSentence "`r`n`r`n" secondSentence, secondSentence), true)
+    Check("repeated constituent sentence remains exact", VocabSourceExampleMatches(passage " " secondSentence, secondSentence), true)
+    Check("single sentence without punctuation stays valid", VocabSourceExampleMatches("Artensterben", "Artensterben"), true)
+    Check("one-word turn can be a whole source sentence", VocabSourceExampleMatches("Wirklich? Ja!", "Ja!"), true)
+    Check("user-reviewed source end does not require added punctuation", VocabSourceExampleMatches("Das ist wichtig. Danach geht sie", "Danach geht sie"), true)
+    Check("empty excerpt not accepted", VocabSourceExampleMatches(passage, ""), false)
+    Check("no clipping sentence beginnings", VocabSourceExampleMatches(passage, "die Leute sollten besser informiert werden."), false)
+    Check("no clipping sentence tails", VocabSourceExampleMatches(passage, "Ich denke, die Leute sollten besser"), false)
+    Check("no changed case", VocabSourceExampleMatches(passage, StrLower(secondSentence)), false)
+    Check("no changed punctuation", VocabSourceExampleMatches(passage, firstSentence "?"), false)
+    Check("no noncontiguous source excerpts", VocabSourceExampleMatches(firstSentence " Other text. " secondSentence, passage), false)
+    Check("do not split German abbreviation", VocabSourceExampleMatches("Dr. Anna hat Zweifel. Danach geht sie.", "Anna hat Zweifel."), false)
+    Check("actual sentence after abbreviation accepted", VocabSourceExampleMatches("Dr. Anna hat Zweifel. Danach geht sie.", "Danach geht sie."), true)
+    multiRaw["entries"][2]["example"] := "Sie sollten wissen, warum Blutspenden wichtig sind."
+    ExpectError("changed example in mixed reply still rejected", (*) => VocabParseReply(VocabJson(multiRaw), passage))
+    passagePrompt := VocabPrompt(passage, "German", "English")
+    Check("prompt permits exact constituent sentences", InStr(passagePrompt, "exact contiguous excerpt") > 0, true)
+    Check("prompt requests local translation and spans", InStr(passagePrompt, "Translate exactly the chosen example") > 0 && InStr(passagePrompt, "relative to that example") > 0, true)
     question := "How do I confirm the train direction?"
     askRaw := Map("entries", [Map("expression", "in welche Richtung", "meaning", "which direction", "example", "In welche Richtung geht es?", "translation", "Which direction?", "source_spans", [Map("text", "In welche Richtung")])])
     askRows := VocabParseReply(VocabJson(askRaw), question, true)

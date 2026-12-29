@@ -132,7 +132,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
     w["ask"] := ask
     w["heading"].Text := ask ? "Ask && Mine" : "Mine vocabulary"
     w["modeButton"].Text := ask ? "Mine sentence" : "Ask && Mine"
-    w["sourceLabel"].Text := ask ? "Question or situation" : "Original sentence"
+    w["sourceLabel"].Text := ask ? "Question or situation" : "Original text"
     w["request"].Visible := !ask
     w["enrich"].Visible := !ask
     w["source"].Value := source.Get("sentence", w["drafts"].Get(ask ? "ask" : "mine", ""))
@@ -145,8 +145,8 @@ VocabShow(source, ask := false, autoGenerate := true) {
     w["rowEdits"] := Map()
     w["language"].Text := state["target"] "  →  " state["translation"]
     w["status"].Text := ask ? "Describe a situation or ask how to say something. Generate when ready."
-        : (source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
-        : (w["verified"] ? "Sentence recovered. Ready to mine." : "Check or enter the full original sentence before generating."))
+        : (source.Get("blocked", false) ? "Protected or oversized selection. Paste text manually."
+        : (w["verified"] ? "Sentence recovered. Ready to mine." : "Review the original text before generating."))
     VocabRenderRows()
     VocabShowWindow(w)
     if ask
@@ -175,7 +175,7 @@ VocabBuildWindow() {
     modeButton := g.AddButton("x340 y16 w158 h32", "Ask && Mine")
     settings := g.AddButton("x506 y16 w88 h32", "Settings")
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
-    sourceLabel := g.AddText("x18 y76 w650", "Original sentence")
+    sourceLabel := g.AddText("x18 y76 w650", "Original text")
     source := g.AddEdit("x18 y98 w674 h95 WantTab Wrap", "")
     generate := g.AddButton("x18 y202 w132 h33 Default", "Generate")
     regenerate := g.AddButton("x158 y202 w116 h33", "Regenerate")
@@ -485,9 +485,8 @@ VocabInvalidateSource() {
 VocabRowsCurrent(w) {
     if !w["rows"].Length
         return false
-    if w["ask"]
-        return StrCompare(Trim(w["source"].Value), w["resultSource"], true) = 0
-    return StrCompare(Trim(w["source"].Value), w["rows"][1]["example"], true) = 0
+    ; A row may contain just one exact sentence from the reviewed passage.
+    return StrCompare(Trim(w["source"].Value), w["resultSource"], true) = 0
 }
 
 ; Status is derived from the exact entry and configured destination already
@@ -872,16 +871,16 @@ VocabGenerate(manual, forceRefresh := false) {
     if manual && ask
         return
     if source = "" || StrLen(source) > (ask ? 1800 : 4000) {
-        w["status"].Text := ask ? "Enter a question or situation (up to 1,800 characters)." : "Enter the original sentence (up to 4,000 characters)."
+        w["status"].Text := ask ? "Enter a question or situation (up to 1,800 characters)." : "Enter the original text (up to 4,000 characters)."
         return
     }
     requested := manual ? Trim(w["request"].Value) : ""
     if manual && (requested = "" || StrLen(requested) > 300) {
-        w["status"].Text := "Type a word or phrase to enrich in this sentence."
+        w["status"].Text := "Type a word or phrase to enrich in this text."
         return
     }
     ; A captured anchor is only valid if it remains in the reviewed source.
-    selected := !ask && InStr(source, w["selected"], true) ? w["selected"] : ""
+    selected := !ask && w["selected"] != "" && InStr(source, w["selected"], true) ? w["selected"] : ""
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
     key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration(), ask)
     ; Regenerate deliberately bypasses a warm cache; leave its prior result intact
@@ -1016,9 +1015,7 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
         merged := []
         for _, entry in entries
             merged.Push(entry)
-        for _, old in w["rows"] {
-            if StrCompare(old["example"], source, true) != 0
-                continue
+        for _, old in (VocabRowsCurrent(w) ? w["rows"] : []) {
             exists := false
             oldExpression := VocabEntryWithEdits(w, old, old)["expression"]
             for _, entry in entries {
@@ -1092,17 +1089,9 @@ VocabAddSelectedWith(caller) {
     batch := [], details := ""
     try {
         state := VocabEnsureState(), dest := VocabDestination(state)
-        source := Trim(w["source"].Value)
-        ; Snapshot exactly the highlighted entries, not the entire list.
-        if w["ask"] {
-            if !VocabRowsCurrent(w)
-                throw Error("Question changed. Generate expressions again.")
-        } else {
-            for _, index in selected {
-                if StrCompare(source, w["rows"][index]["example"], true) != 0
-                    throw Error("Source changed. Generate vocabulary again.")
-            }
-        }
+        ; Snapshot exactly the highlighted entries from the reviewed source.
+        if !VocabRowsCurrent(w)
+            throw Error(w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again.")
         originalQueue := state["queue"].Clone()
         try {
             for _, index in selected {

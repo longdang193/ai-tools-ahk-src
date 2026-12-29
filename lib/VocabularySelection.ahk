@@ -102,6 +102,43 @@ VocabReadSelection(targetHwnd) {
     return Map()
 }
 
+; Shared bounded sentence-boundary scan for capture and source validation.
+VocabNextSentenceBoundary(context, &pos) {
+    while (mPos := RegExMatch(context, "(*UCP)(?:[.!?…]+[”’»\x22\x27)\]]*(?=\s|$)|\R+)", &m, pos)) {
+        end := mPos + m.Len - 1
+        pos := end + 1
+        if SubStr(m[0], 1, 1) = "." {
+            prefix := SubStr(context, 1, mPos)
+            if RegExMatch(prefix, "i)(?:\b(?:Dr|Prof|Mr|Mrs|Ms|St|Nr|bzw|ca|etc|usw|z|B|d|h|u|a|S|Abs|Abb)\.|(?:\b\p{L}\.){2,})$")
+                continue
+        }
+        return end
+    }
+    return 0
+}
+
+; The passage is already explicitly reviewed. Record both ends of each
+; constituent source segment once, excluding only surrounding whitespace.
+VocabSourceSentenceBounds(source) {
+    starts := Map(), ends := Map()
+    pos := 1, start := 1, len := StrLen(source)
+    loop {
+        boundary := VocabNextSentenceBoundary(source, &pos)
+        end := boundary ? boundary : len
+        segment := SubStr(source, start, end - start + 1)
+        trimmed := Trim(segment, " `t`r`n")
+        if trimmed != "" {
+            first := start + StrLen(segment) - StrLen(LTrim(segment, " `t`r`n"))
+            starts[first] := true
+            ends[first + StrLen(trimmed) - 1] := true
+        }
+        if !boundary || boundary >= len
+            break
+        start := boundary + 1
+    }
+    return Map("starts", starts, "ends", ends)
+}
+
 ; The selected span is anchored by the UIA range endpoints, not a string search.
 ; Conservative boundaries: paragraph breaks or terminal punctuation followed by
 ; whitespace/end. Abbreviations are skipped. Uncertain fragments require review.
@@ -115,14 +152,7 @@ VocabSentenceAt(left, selected, right, leftEdge := false, rightEdge := false) {
     rightKnown := false
     multiSentence := false
     pos := 1
-    while (mPos := RegExMatch(context, "(*UCP)(?:[.!?…]+[”’»\x22\x27)\]]*(?=\s|$)|\R+)", &m, pos)) {
-        end := mPos + m.Len - 1
-        pos := end + 1
-        if SubStr(m[0], 1, 1) = "." {
-            prefix := SubStr(context, 1, mPos)
-            if RegExMatch(prefix, "i)(?:\b(?:Dr|Prof|Mr|Mrs|Ms|St|Nr|bzw|ca|etc|usw|z|B|d|h|u|a|S|Abs|Abb)\.|(?:\b\p{L}\.){2,})$")
-                continue
-        }
+    while (end := VocabNextSentenceBoundary(context, &pos)) {
         if end < selStart {
             start := end + 1
             leftKnown := true
