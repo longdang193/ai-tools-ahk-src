@@ -126,6 +126,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
     if !IsObject(_vocabWindow)
         _vocabWindow := VocabBuildWindow()
     w := _vocabWindow
+    VocabEndCellEdit(w, false)
     if w["ask"] != ask
         w["drafts"][w["ask"] ? "ask" : "mine"] := w["source"].Value
     w["ask"] := ask
@@ -141,6 +142,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
     w["request"].Value := ""
     w["rows"] := []
     w["exampleVariants"] := Map()
+    w["rowEdits"] := Map()
     w["language"].Text := state["target"] "  →  " state["translation"]
     w["status"].Text := ask ? "Describe a situation or ask how to say something. Generate when ready."
         : (source.Get("blocked", false) ? "Protected or oversized selection. Paste a sentence manually."
@@ -157,6 +159,7 @@ VocabSwitchMode(*) {
     global _vocabWindow
     if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
+    VocabEndCellEdit(_vocabWindow, true)
     VocabShow(Map(), !_vocabWindow["ask"], false)
 }
 
@@ -181,6 +184,7 @@ VocabBuildWindow() {
     status := g.AddText("x18 y244 w674 h23", "")
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning", "Anki status"])
     list.ModifyCol(1, 210), list.ModifyCol(2, 325), list.ModifyCol(3, 110)
+    cellEditor := g.AddEdit("x0 y0 w100 h24 Hidden -Multi", "")
     listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 Background" windowBackground, "")
     exampleLabel := g.AddText("x18 y449 w365", "Example in context")
     newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
@@ -200,6 +204,7 @@ VocabBuildWindow() {
     cancel := g.AddButton("x508 y586 w88 h32 Disabled", "Cancel AI")
     close := g.AddButton("x604 y586 w88 h32", "Close")
     w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
+        "cellEditor", cellEditor, "cellEdit", "", "rowEdits", Map(),
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
         "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
@@ -215,11 +220,13 @@ VocabBuildWindow() {
     selectAll.OnEvent("Click", (*) => VocabSelectAll())
     list.OnEvent("ItemSelect", (*) => VocabShowDetails())
     list.OnEvent("Click", (*) => VocabShowDetails())
+    list.OnNotify(-3, VocabCellDoubleClick.Bind(w)) ; NM_DBLCLK includes exact row and subitem
+    cellEditor.OnEvent("LoseFocus", (*) => VocabEndCellEdit(w, true))
     settings.OnEvent("Click", VocabSettings)
     exports.OnEvent("Click", VocabQueue)
     cancel.OnEvent("Click", (*) => VocabCancel())
-    close.OnEvent("Click", (*) => g.Hide())
-    g.OnEvent("Close", (*) => (g.Hide(), 1))
+    close.OnEvent("Click", (*) => (VocabEndCellEdit(w, true), g.Hide()))
+    g.OnEvent("Close", (*) => (VocabEndCellEdit(w, true), g.Hide(), 1))
     g.OnEvent("Escape", (*) => VocabEscape(g))
     g.OnEvent("Size", VocabOnSize.Bind(w))
     VocabInstallWindowHandlers()
@@ -273,6 +280,7 @@ VocabPaneWeights(heights, fallback) {
 VocabOnSize(w, guiObj, minMax, width, height) {
     if minMax = -1
         return
+    VocabEndCellEdit(w, true)
     VocabEndSplitterDrag(w)
     VocabApplyLayout(w, width, height)
 }
@@ -350,6 +358,9 @@ VocabInstallWindowHandlers() {
     OnMessage(0x215, VocabSplitterCaptureChanged) ; WM_CAPTURECHANGED
     OnMessage(0x20, VocabSplitterCursor) ; WM_SETCURSOR
     OnMessage(0x100, VocabListKeyDown) ; WM_KEYDOWN
+    OnMessage(0x20A, VocabListScroll) ; WM_MOUSEWHEEL
+    OnMessage(0x115, VocabListScroll) ; WM_VSCROLL
+    OnMessage(0x114, VocabListScroll) ; WM_HSCROLL
     installed := true
 }
 
@@ -372,6 +383,8 @@ VocabSplitterDown(wParam, lParam, msg, hwnd) {
     if !IsObject(_vocabWindow)
         return
     w := _vocabWindow
+    if hwnd = w["list"].Hwnd || VocabSplitterIndex(w, hwnd)
+        VocabEndCellEdit(w, true)
     index := VocabSplitterIndex(w, hwnd)
     if !index
         return
@@ -459,8 +472,10 @@ VocabInvalidateSource() {
         return
     w := _vocabWindow
     if w["rows"].Length && !VocabRowsCurrent(w) {
+        VocabEndCellEdit(w, false)
         w["rows"] := []
         w["exampleVariants"] := Map()
+        w["rowEdits"] := Map()
         w["verified"] := false
         w["status"].Text := w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again."
         VocabRenderRows()
@@ -520,12 +535,15 @@ VocabRenderRows() {
     global _vocabWindow
     w := _vocabWindow
     list := w["list"]
+    VocabEndCellEdit(w, false)
     w["rowStatuses"] := VocabRowStatuses(w)
     list.Opt("-Redraw")
     try {
         list.Delete()
-        for index, entry in w["rows"]
+        for index, original in w["rows"] {
+            entry := VocabEntryWithEdits(w, original, original)
             list.Add("", entry["expression"], entry["meaning"], VocabRowStatusLabel(w["rowStatuses"][index]))
+        }
         if w["rows"].Length
             list.Modify(1, "Select Focus Vis")
     } finally list.Opt("+Redraw")
@@ -544,6 +562,11 @@ VocabSelectedIndices(w) {
 
 VocabListKeyDown(wParam, lParam, msg, hwnd) {
     global _vocabWindow
+    if IsObject(_vocabWindow) && hwnd = _vocabWindow["cellEditor"].Hwnd
+        && IsObject(_vocabWindow["cellEdit"]) && (wParam = 0xD || wParam = 0x1B) {
+        VocabEndCellEdit(_vocabWindow, wParam = 0xD, true)
+        return 0
+    }
     ; Scope Ctrl+A to the result list, not the editor, translation, or other apps.
     if wParam != 0x41 || !IsObject(_vocabWindow) || hwnd != _vocabWindow["list"].Hwnd
         return
@@ -565,12 +588,182 @@ VocabSelectAll() {
 VocabEffectiveEntry(w, index) {
     original := w["rows"][index]
     variant := w["exampleVariants"].Get(original, "")
-    return IsObject(variant) && variant["useNew"] ? variant["generated"] : original
+    entry := IsObject(variant) && variant["useNew"] ? variant["generated"] : original
+    return VocabEntryWithEdits(w, original, entry)
+}
+
+; Session-only edits are independent of cached AI rows and generated examples.
+; Keep source ranges and the lexical expression used for new-example generation.
+VocabEntryWithEdits(w, original, entry, edits := unset) {
+    if !IsSet(edits)
+        edits := w["rowEdits"].Get(original, "")
+    if !IsObject(edits) || !edits.Count
+        return entry
+    edited := entry.Clone()
+    for key, value in edits
+        edited[key] := value
+    return edited
+}
+
+VocabCellDoubleClick(w, control, lParam) {
+    ; NMITEMACTIVATE starts with NMHDR (pointer-size dependent).
+    headerSize := A_PtrSize = 8 ? 24 : 12
+    row := NumGet(lParam, headerSize, "int") + 1
+    column := NumGet(lParam, headerSize + 4, "int") + 1
+    VocabStartCellEdit(w, row, column)
+}
+
+VocabStartCellEdit(w, row, column) {
+    global _vocabBusy, _vocabModal
+    if row < 1 || row > w["rows"].Length || column < 1 || column > 2
+        || _vocabBusy || w.Get("pending", false) || IsRequestOrCaptureBusy()
+        || IsObject(_vocabModal) || !VocabRowsCurrent(w)
+        return false
+    VocabEndCellEdit(w, true)
+    status := w["rowStatuses"][row]
+    if status = "uncertain" || status = "sending" {
+        w["status"].Text := "Check Anki for this uncertain export before editing."
+        return false
+    }
+    listHwnd := w["list"].Hwnd
+    ; LVM_GETSUBITEMRECT: native client-pixel coordinates, including DPI/scroll.
+    rect := Buffer(16, 0)
+    NumPut("int", 2, rect, 0), NumPut("int", column - 1, rect, 4)
+    if !SendMessage(0x1038, row - 1, rect.Ptr, listHwnd)
+        return false
+    left := NumGet(rect, 0, "int"), top := NumGet(rect, 4, "int")
+    right := NumGet(rect, 8, "int"), bottom := NumGet(rect, 12, "int")
+    if column = 1
+        right := Min(right, SendMessage(0x101D, 0, 0, listHwnd))
+    client := Buffer(16, 0)
+    DllCall("GetClientRect", "ptr", listHwnd, "ptr", client.Ptr)
+    left := Max(0, left), right := Min(right, NumGet(client, 8, "int"))
+    if right <= left || top < 0 || bottom > NumGet(client, 12, "int")
+        return false
+    point := Buffer(8, 0)
+    NumPut("int", left, "int", top, point)
+    DllCall("MapWindowPoints", "ptr", listHwnd, "ptr", w["gui"].Hwnd, "ptr", point.Ptr, "uint", 1)
+    original := w["rows"][row]
+    key := column = 1 ? "expression" : "meaning"
+    editor := w["cellEditor"]
+    editor.Value := VocabEffectiveEntry(w, row)[key]
+    SendMessage(0xC5, column = 1 ? 300 : 4000, 0, editor.Hwnd) ; EM_LIMITTEXT
+    w["cellEdit"] := Map("row", row, "original", original, "key", key)
+    DllCall("SetWindowPos", "ptr", editor.Hwnd, "ptr", 0, "int", NumGet(point, 0, "int"),
+        "int", NumGet(point, 4, "int"), "int", right-left, "int", Max(bottom-top, 22), "uint", 0x10)
+    editor.Visible := true
+    editor.Focus()
+    SendMessage(0xB1, 0, -1, editor.Hwnd)
+    return true
+}
+
+VocabListScroll(wParam, lParam, msg, hwnd) {
+    global _vocabWindow
+    if IsObject(_vocabWindow) && hwnd = _vocabWindow["list"].Hwnd
+        VocabEndCellEdit(_vocabWindow, true)
+}
+
+VocabEndCellEdit(w, commit, focusList := false) {
+    editing := w["cellEdit"]
+    if !IsObject(editing)
+        return false
+    ; Clear before hiding the editor: LoseFocus can reenter this callback.
+    w["cellEdit"] := ""
+    value := w["cellEditor"].Value
+    w["cellEditor"].Visible := false
+    row := editing["row"]
+    if commit && row <= w["rows"].Length && w["rows"][row] == editing["original"] && VocabRowsCurrent(w)
+        VocabApplyCellEdit(w, row, editing["key"], value)
+    if focusList
+        w["list"].Focus()
+    return true
+}
+
+VocabApplyCellEdit(w, row, key, value, saver := VocabSaveState) {
+    global _vocabBusy, _vocabModal
+    if row < 1 || row > w["rows"].Length || (key != "expression" && key != "meaning")
+        || _vocabBusy || w.Get("pending", false) || IsRequestOrCaptureBusy()
+        || IsObject(_vocabModal) || !VocabRowsCurrent(w)
+        return false
+    value := Trim(value)
+    current := VocabEffectiveEntry(w, row)
+    if StrCompare(value, current[key], true) = 0
+        return true
+    if value = "" || StrLen(value) > (key = "expression" ? 300 : 4000)
+        || InStr(value, Chr(10)) || InStr(value, Chr(13)) {
+        w["status"].Text := "Enter a nonempty " (key = "expression" ? "word or phrase" : "meaning") ". Previous value kept."
+        return false
+    }
+    if key = "expression" {
+        for index, _ in w["rows"]
+            if index != row && StrCompare(value, VocabEffectiveEntry(w, index)["expression"], false) = 0 {
+                w["status"].Text := "That expression is already in the results. Previous value kept."
+                return false
+            }
+    }
+    original := w["rows"][row]
+    previous := w["rowEdits"].Get(original, Map())
+    edits := previous.Clone()
+    if StrCompare(value, original[key], true) = 0 {
+        if edits.Has(key)
+            edits.Delete(key)
+    } else
+        edits[key] := value
+    next := current.Clone()
+    next[key] := value
+    try {
+        VocabValidateEntry(next)
+        ; If this exact draft was already pending, replace that unsent queue
+        ; snapshot atomically. Never mutate confirmed or uncertain receipts.
+        VocabRetargetPending(VocabEnsureState(), current, next, saver)
+    } catch as e {
+        w["status"].Text := "Edit not saved: " e.Message
+        return false
+    }
+    if edits.Count
+        w["rowEdits"][original] := edits
+    else if w["rowEdits"].Has(original)
+        w["rowEdits"].Delete(original)
+    w["list"].Modify(row, key = "expression" ? "Col1" : "Col2", value)
+    VocabRefreshRowStatuses(w)
+    VocabShowDetails()
+    w["status"].Text := "Draft edited. Existing Anki notes unchanged."
+    return true
+}
+
+VocabRetargetPending(state, current, next, saver) {
+    dest := ""
+    try dest := VocabDestination(state)
+    if !IsObject(dest)
+        return
+    old := VocabFindQueueRow(state, current, dest)
+    if !IsObject(old) || old["status"] = "added"
+        return
+    if old["status"] != "pending"
+        throw Error("Check Anki for this uncertain export before editing.")
+    replacement := VocabFindQueueRow(state, next, dest)
+    queue := state["queue"]
+    updated := queue.Clone()
+    for index, row in queue
+        if row == old {
+            if IsObject(replacement)
+                updated.RemoveAt(index)
+            else
+                updated[index] := Map("entry", next, "destination", dest, "status", "pending")
+            break
+        }
+    state["queue"] := updated
+    try saver.Call(state)
+    catch as e {
+        state["queue"] := queue
+        throw e
+    }
 }
 
 VocabToggleExample(*) {
     global _vocabWindow
     w := _vocabWindow
+    VocabEndCellEdit(w, true)
     if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
     selected := VocabSelectedIndices(w)
@@ -673,6 +866,7 @@ VocabGenerate(manual, forceRefresh := false) {
         return
     }
     w := _vocabWindow, state := VocabEnsureState()
+    VocabEndCellEdit(w, true)
     source := Trim(w["source"].Value)
     ask := w["ask"]
     if manual && ask
@@ -708,6 +902,7 @@ VocabGenerateExample(*) {
     if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
     w := _vocabWindow
+    VocabEndCellEdit(w, true)
     selected := VocabSelectedIndices(w)
     if selected.Length != 1 || !VocabRowsCurrent(w)
         return
@@ -717,11 +912,13 @@ VocabGenerateExample(*) {
     source := Trim(w["source"].Value)
     state := VocabEnsureState()
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
-    prompt := VocabNewExamplePrompt(original, source, state["target"], state["translation"], previous)
-    VocabStartRequest(w, mode, prompt, source, "Generating new example...", VocabNewExampleResult.Bind(w, original, source, w["ask"], previous))
+    lexical := original.Clone()
+    lexical["meaning"] := VocabEffectiveEntry(w, selected[1])["meaning"]
+    prompt := VocabNewExamplePrompt(lexical, source, state["target"], state["translation"], previous)
+    VocabStartRequest(w, mode, prompt, source, "Generating new example...", VocabNewExampleResult.Bind(w, original, source, w["ask"], previous, lexical))
 }
 
-VocabNewExampleResult(w, original, source, ask, previous, text, truncated) {
+VocabNewExampleResult(w, original, source, ask, previous, lexical, text, truncated) {
     w["pending"] := false
     w["cancel"].Enabled := false
     try {
@@ -737,7 +934,8 @@ VocabNewExampleResult(w, original, source, ask, previous, text, truncated) {
             return
         if truncated
             throw Error("Provider output was truncated. Increase the mining token limit.")
-        generated := VocabParseNewExample(text, original, previous)
+        generated := VocabParseNewExample(text, lexical, previous)
+        generated["meaning"] := original["meaning"]
         w["exampleVariants"][original] := Map("generated", generated, "useNew", true)
         w["status"].Text := "New example ready for " original["expression"] "."
     } catch as e {
@@ -822,8 +1020,9 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
             if StrCompare(old["example"], source, true) != 0
                 continue
             exists := false
+            oldExpression := VocabEntryWithEdits(w, old, old)["expression"]
             for _, entry in entries {
-                if StrLower(old["expression"]) = StrLower(entry["expression"])
+                if StrCompare(oldExpression, entry["expression"], false) = 0
                     exists := true
             }
             if !exists
@@ -839,13 +1038,22 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
         w["rows"] := entries.Clone()
         w["exampleVariants"] := Map()
     }
+    retainedEdits := Map()
+    for _, entry in w["rows"]
+        if w["rowEdits"].Has(entry)
+            retainedEdits[entry] := w["rowEdits"][entry]
+    w["rowEdits"] := retainedEdits
     w["resultSource"] := source
-    w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "")
+    w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "") " · Double-click a word or meaning to edit."
     VocabRenderRows()
 }
 
 VocabEscape(g) {
-    global _activeRequestContext
+    global _activeRequestContext, _vocabWindow
+    if IsObject(_vocabWindow["cellEdit"]) {
+        VocabEndCellEdit(_vocabWindow, false, true)
+        return
+    }
     if CanCancelActiveRequest() && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
         VocabCancel()
     else
@@ -873,7 +1081,9 @@ VocabAddSelectedWith(caller) {
     global _vocabWindow, _vocabBusy
     if _vocabBusy || IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return
-    w := _vocabWindow, selected := VocabSelectedIndices(w)
+    w := _vocabWindow
+    VocabEndCellEdit(w, true)
+    selected := VocabSelectedIndices(w)
     if !selected.Length
         return
     _vocabBusy := true
@@ -962,6 +1172,7 @@ VocabSettings(*) {
     global _vocabWindow, _vocabBusy, _vocabModal
     if IsRequestOrCaptureBusy() || _vocabBusy || IsObject(_vocabModal)
         return
+    VocabEndCellEdit(_vocabWindow, true)
     state := VocabEnsureState()
     g := Gui("+Owner" _vocabWindow["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Settings")
     g.SetFont("s10", "Segoe UI")
@@ -1066,6 +1277,7 @@ VocabSaveSettings(data, state) {
         if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0 {
             _vocabWindow["rows"] := []
             _vocabWindow["exampleVariants"] := Map()
+            _vocabWindow["rowEdits"] := Map()
             VocabRenderRows()
         }
         VocabCloseModal(data["gui"])
@@ -1087,6 +1299,7 @@ VocabQueue(*) {
     global _vocabWindow, _vocabBusy, _vocabModal
     if IsRequestOrCaptureBusy() || _vocabBusy || IsObject(_vocabModal)
         return
+    VocabEndCellEdit(_vocabWindow, true)
     state := VocabEnsureState()
     g := Gui("+Owner" _vocabWindow["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Export list")
     g.SetFont("s10", "Segoe UI")

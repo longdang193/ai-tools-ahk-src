@@ -149,6 +149,39 @@ try {
         PostMessage(0xF5, 0, 0, toggleExample)
         WaitPopupText(popup, "Ich hatte Zweifel an dem Plan.", 1500)
         FileAppend("PASS production Mine New example and original/new toggle`n", "*")
+        ; Double-click both real native result cells, commit by Enter and
+        ; cancel by Esc. No Anki destination or credential is configured.
+        listCtrl := ControlGetHwnd("SysListView321", "ahk_id " popup)
+        DoubleClickResultCell(popup, listCtrl, 1, 1)
+        WaitPopupText(popup, "Zweifel haben", 1500)
+        if !FindVisibleEditor(popup, "Zweifel haben")
+            throw Error("Double-click did not open expression editor.")
+        SendText("Zweifel haben (note)")
+        Send("{Enter}")
+        WaitPopupText(popup, "Draft edited", 1500)
+        if !InStr(ListViewGetContent("Col1", listCtrl), "Zweifel haben (note)")
+            throw Error("Enter did not save edited result expression.")
+        if !InStr(WinGetText("ahk_id " popup), "Ich hatte Zweifel an dem Plan.")
+            throw Error("Editing changed the selected example.")
+        DoubleClickResultCell(popup, listCtrl, 1, 2)
+        if !FindVisibleEditor(popup, "to have doubts")
+            throw Error("Double-click did not open meaning editor.")
+        SendText("cancel this edit")
+        Send("{Esc}")
+        Sleep(100)
+        if InStr(ListViewGetContent("Col2", listCtrl), "cancel this edit")
+            throw Error("Escape committed an edit.")
+        if !WinActive("ahk_id " popup)
+            throw Error("Escape closed the mining window instead of cancelling edit.")
+        DoubleClickResultCell(popup, listCtrl, 1, 2)
+        SendText("to be uncertain")
+        Send("{Enter}")
+        WaitPopupText(popup, "Draft edited", 1500)
+        if !InStr(ListViewGetContent("Col2", listCtrl), "to be uncertain")
+            throw Error("Meaning column change was not saved.")
+        if ReadMockStats(statsUrl)["adds"] != 0
+            throw Error("Editing wrote an Anki note without explicit Add.")
+        FileAppend("PASS native double-click cell edits, Enter save, Esc cancel, existing example preserved, zero Anki writes`n", "*")
         ; Exercise production control/window resizing, not just layout math.
         splitters := []
         for _, ctrl in WinGetControlsHwnd("ahk_id " popup) {
@@ -357,4 +390,35 @@ DragPopupSplitter(popup, splitter, deltaY) {
         MouseMove(oldX, oldY, 0)
     }
     Sleep(200)
+}
+FindVisibleEditor(popup, value) {
+    for _, ctrl in WinGetControlsHwnd("ahk_id " popup)
+        if WinGetClass("ahk_id " ctrl) = "Edit" && DllCall("IsWindowVisible", "ptr", ctrl)
+            && ControlGetText(ctrl) = value
+            return ctrl
+    return 0
+}
+
+DoubleClickResultCell(popup, listCtrl, row, column) {
+    WinActivate("ahk_id " popup)
+    if !WinWaitActive("ahk_id " popup, , 2)
+        throw Error("Refusing mouse click without synthetic popup foreground.")
+    ; For cross-process hit testing use the native item height as observed from
+    ; the header/window positions. Existing ListView has a fixed first row.
+    WinGetPos(&listX, &listY, &listW, &listH, "ahk_id " listCtrl)
+    header := SendMessage(0x101F, 0, 0, listCtrl)
+    WinGetPos(,, , &headerH, "ahk_id " header)
+    firstWidth := SendMessage(0x101D, 0, 0, listCtrl)
+    x := listX + (column = 1 ? 40 : firstWidth + 40)
+    y := listY + headerH + Round(10 * A_ScreenDPI / 96) + 1
+    CoordMode("Mouse", "Screen")
+    MouseGetPos(&oldX, &oldY)
+    try {
+        MouseMove(x, y, 0)
+        hit := DllCall("WindowFromPoint", "Int64", (y << 32) | (x & 0xFFFFFFFF), "ptr")
+        if hit != listCtrl
+            throw Error("Refusing double-click outside synthetic result list.")
+        Click(2)
+        Sleep(150)
+    } finally MouseMove(oldX, oldY, 0)
 }

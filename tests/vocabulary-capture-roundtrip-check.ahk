@@ -322,6 +322,110 @@ try {
     ; Exercise the same button handler without depending on desktop focus.
     VocabSwitchMode()
     Check("question draft restored", w["source"].Value, "A new question")
+    ; The learner's exact annotation case. An existing "es" is first added to
+    ; the disposable Anki endpoint, then another sense is rejected as duplicate.
+    VocabSwitchMode()
+    source := "Es ist kalt."
+    w["source"].Value := source
+    VocabInvalidateSource()
+    rows := [Map("expression", "es", "meaning", "it", "example", source, "translation", "It is cold.",
+        "ranges", [Map("start", 1, "length", 2)])]
+    VocabAcceptRows(w, rows, false, source)
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    Check("first es already exported", VocabAnkiRequest(endpoint, "testStats")["words"][7], "es")
+    otherSource := "Es gibt viele Varianten."
+    w["source"].Value := otherSource
+    VocabInvalidateSource()
+    other := Map("expression", "es", "meaning", "dummy subject", "example", otherSource, "translation", "There are many variants.",
+        "ranges", [Map("start", 1, "length", 2)])
+    extra := Map("expression", "Varianten", "meaning", "variants", "example", otherSource, "translation", "There are many variants.",
+        "ranges", [Map("start", 14, "length", 9)])
+    rows := [other, extra]
+    VocabAcceptRows(w, rows, false, otherSource)
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    Check("original es duplicate rejected", VocabAnkiRequest(endpoint, "testStats")["adds"], 7)
+    Check("duplicate remains pending", w["list"].GetText(1, 3), "Pending")
+    ; Native list notifications and keyboard messages exercise the same
+    ; handler even on a locked desktop, with no global synthetic input.
+    w["gui"].Show("Hide w710 h730")
+    NotifyCellDoubleClick(w, 1, 1)
+    Check("native notification starts expression editor", IsObject(w["cellEdit"]), true)
+    Check("editor starts with exact expression", w["cellEditor"].Value, "es")
+    w["cellEditor"].Value := "es (cancelled)"
+    PostMessage(0x100, 0x1B, 0, w["cellEditor"].Hwnd)
+    Sleep(75)
+    Check("Escape cancels native cell editor", IsObject(w["cellEdit"]), false)
+    Check("Escape preserves original cell", w["list"].GetText(1, 1), "es")
+    NotifyCellDoubleClick(w, 1, 3)
+    Check("status cell cannot be edited", IsObject(w["cellEdit"]), false)
+    NotifyCellDoubleClick(w, 1, 2)
+    Check("native subitem notification opens meaning", w["cellEditor"].Value, "dummy subject")
+    w["cellEditor"].Value := "native edit"
+    PostMessage(0x100, 0xD, 0, w["cellEditor"].Hwnd)
+    Sleep(75)
+    Check("Enter commits native cell editor", IsObject(w["cellEdit"]), false)
+    Check("Enter writes meaning cell", w["list"].GetText(1, 2), "native edit")
+    Check("restore meaning for fixture", VocabApplyCellEdit(w, 1, "meaning", "dummy subject"), true)
+    oldCount := _vocabState["queue"].Length
+    Check("blank edit rejected", VocabApplyCellEdit(w, 1, "expression", "  "), false)
+    Check("duplicate result expression rejected", VocabApplyCellEdit(w, 1, "expression", "varianten"), false)
+    Check("failed pending persistence preserves edit", VocabApplyCellEdit(w, 1, "expression", "es (note)", (*) => ThrowFixtureSave()), false)
+    Check("pending persistence failure preserves old word", w["list"].GetText(1, 1), "es")
+    Check("editable expression succeeds", VocabApplyCellEdit(w, 1, "expression", "es (note)"), true)
+    Check("edited meaning succeeds", VocabApplyCellEdit(w, 1, "meaning", "impersonal subject"), true)
+    Check("word cell changes", w["list"].GetText(1, 1), "es (note)")
+    Check("meaning cell changes", w["list"].GetText(1, 2), "impersonal subject")
+    Check("model result remains untouched", other["expression"], "es")
+    Check("cache row remains untouched", other["meaning"], "dummy subject")
+    Check("retargeted pending queue has no stale duplicate", _vocabState["queue"].Length, oldCount)
+    Check("retargeted queue persists edited word", VocabLoadState()["queue"][oldCount]["entry"]["expression"], "es (note)")
+    VocabAcceptRows(w, rows, false, otherSource, true)
+    Check("same cached row retains annotation", w["list"].GetText(1, 1), "es (note)")
+    Check("same cached row retains meaning", w["list"].GetText(1, 2), "impersonal subject")
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("edited word preflight permits distinct note", stats["adds"], 8)
+    Check("exact annotated expression exported", stats["fields"]["Word"], "es (note)")
+    Check("edited meaning exported", stats["fields"]["Meaning"], "impersonal subject")
+    Check("verified source highlight unchanged", stats["fields"]["Example"], '<b data-vocab-capture="1">Es</b> gibt viele Varianten.')
+    Check("translation unchanged", stats["fields"]["Translation"], "There are many variants.")
+    Check("edited receipt marked added", w["list"].GetText(1, 3), "Added")
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    Check("edited receipt prevents repeat add", VocabAnkiRequest(endpoint, "testStats")["adds"], 8)
+    Check("editing added row creates independent draft", VocabApplyCellEdit(w, 1, "expression", "es (another note)"), true)
+    Check("previous added receipt unchanged", VocabLoadState()["queue"][oldCount]["entry"]["expression"], "es (note)")
+    Check("new draft is ready", w["list"].GetText(1, 3), "Ready")
+    Check("reverting to exact added expression", VocabApplyCellEdit(w, 1, "expression", "es (note)"), true)
+    Check("reverted receipt restores Added", w["list"].GetText(1, 3), "Added")
+    VocabAcceptRows(w, [other.Clone()], true, otherSource)
+    Check("manual enrichment keeps distinct annotated draft", w["list"].GetCount(), 3)
+    Check("manual enrichment keeps new plain word", w["list"].GetText(1, 1), "es")
+    Check("manual enrichment retains prior annotated word", w["list"].GetText(2, 1), "es (note)")
+    Check("annotated receipt remains Added after merge", w["list"].GetText(2, 3), "Added")
+    w["source"].Value := "Different text."
+    VocabInvalidateSource()
+    Check("new source discards session edits", w["rowEdits"].Count, 0)
+    ; A relabeled lexical expression still generates a natural example for
+    ; the original term, then exports/preview the edited word and meaning.
+    w["source"].Value := sentence
+    w["selected"] := "Zweifel"
+    VocabGenerate(false)
+    WaitResult()
+    Check("annotation before new example", VocabApplyCellEdit(w, 1, "expression", "Zweifel haben (note)"), true)
+    Check("meaning before new example", VocabApplyCellEdit(w, 1, "meaning", "be unsure"), true)
+    VocabGenerateExample()
+    WaitResult()
+    Check("edited expression still generates natural example", VocabEffectiveEntry(w, 1)["example"], "Ich hatte Zweifel an dem Plan.")
+    Check("generated variant retains edited expression", VocabEffectiveEntry(w, 1)["expression"], "Zweifel haben (note)")
+    Check("generated variant retains edited meaning", VocabEffectiveEntry(w, 1)["meaning"], "be unsure")
+    VocabToggleExample()
+    Check("original variant retains edited expression", VocabEffectiveEntry(w, 1)["expression"], "Zweifel haben (note)")
+    Check("original example exact", VocabEffectiveEntry(w, 1)["example"], sentence)
+    Check("reverting meaning works across variants", VocabApplyCellEdit(w, 1, "meaning", "to have doubts"), true)
+    VocabToggleExample()
+    Check("generated variant reverted meaning", VocabEffectiveEntry(w, 1)["meaning"], "to have doubts")
+    Check("generated variant emphasis still valid", VocabExampleHtml(VocabEffectiveEntry(w, 1)), 'Ich <b data-vocab-capture="1">hatte</b> <b data-vocab-capture="1">Zweifel</b> an dem Plan.')
+    Check("editing and example generation do not add notes", VocabAnkiRequest(endpoint, "testStats")["adds"], 8)
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {
@@ -337,6 +441,29 @@ try {
     try DirDelete(root)
 }
 ExitApp(exitCode)
+
+NotifyCellDoubleClick(w, row, column) {
+    ; Feed the real native ListView targeted click messages (not a synthetic
+    ; callback). The control emits NM_DBLCLK with the hit-tested subitem.
+    ; No global mouse injection or foreground access is required.
+    list := w["list"].Hwnd
+    rect := Buffer(16, 0)
+    NumPut("int", 2, rect, 0), NumPut("int", column - 1, rect, 4)
+    if !SendMessage(0x1038, row - 1, rect.Ptr, list)
+        throw Error("No native result cell bounds.")
+    x := NumGet(rect, 0, "int") + 10
+    y := (NumGet(rect, 4, "int") + NumGet(rect, 12, "int")) // 2
+    pos := (y << 16) | x
+    PostMessage(0x201, 1, pos, list)
+    PostMessage(0x202, 0, pos, list)
+    PostMessage(0x203, 1, pos, list)
+    PostMessage(0x202, 0, pos, list)
+    Sleep(150)
+}
+
+ThrowFixtureSave() {
+    throw Error("Intentional fixture persistence failure")
+}
 
 Check(name, actual, expected) {
     global checks
