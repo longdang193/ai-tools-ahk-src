@@ -95,9 +95,9 @@ VocabChromeTranslationStart(request) {
         body := provider = "gemini" ? GetBodyGemini(mode, "subtitle_translation", prompt, "", "") : GetBody(mode, "subtitle_translation", prompt, "", "")
         endpoint := ResolveProviderEndpoint(endpoint, provider, GetBodyParams(mode, "subtitle_translation")["model"])
         if provider = "gemini"
-            body["generationConfig"]["maxOutputTokens"] := 4096
+            body["generationConfig"]["maxOutputTokens"] := Min(4096, body["generationConfig"]["maxOutputTokens"])
         else
-            body["max_tokens"] := 4096
+            body["max_tokens"] := Min(4096, body["max_tokens"])
         req := ComObject("Msxml2.ServerXMLHTTP")
         req.open("POST", endpoint, true)
         req.SetRequestHeader("Content-Type", "application/json")
