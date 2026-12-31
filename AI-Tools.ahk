@@ -21,6 +21,7 @@
 #Include "lib/VocabularyCore.ahk"
 #Include "lib/Vocabulary.ahk"
 #Include "lib/VocabularyChromeBridge.ahk"
+#Include "lib/SubtitleTranslation.ahk"
 
 Persistent
 SendMode "Input"
