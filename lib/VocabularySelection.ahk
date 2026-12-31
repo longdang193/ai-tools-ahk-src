@@ -141,6 +141,20 @@ VocabSourceSentenceBounds(source) {
             first := start + StrLen(segment) - StrLen(LTrim(segment, " `t`r`n"))
             starts[first] := true
             ends[first + StrLen(trimmed) - 1] := true
+            ; A colon may introduce a new full sentence. In reviewed text only,
+            ; permit that exact suffix as an additional start, not a new end.
+            ; Require a sentence-like capitalized multiword beginning, a
+            ; lowercase word and a real terminal punctuation mark/semicolon.
+            ; This is intentionally conservative, not a grammatical parser.
+            ; Don't split times, URLs, mid-token labels or trailing fragments.
+            if boundary && RegExMatch(trimmed, "[.!?;]+[\x{201D}\x{201C}\x{00AB}\x{00BB}\x22\x27)\]}]*$") {
+                colonPos := 1
+                while (colon := RegExMatch(trimmed, "(*UCP)(?<=\p{L}):[ \t]+(?=[\x{201E}\x{201C}\x{00AB}\x{00BB}\x22]?\p{Lu}[\p{L}\p{M}]*[ \t]+\p{L})", &sep, colonPos)) {
+                    colonPos := colon + sep.Len
+                    if RegExMatch(SubStr(trimmed, colonPos), "(*UCP)[ \t]+\p{Ll}")
+                        starts[first + colonPos - 1] := true
+                }
+            }
             ; The separator can be retained or excluded at the end of an
             ; exact source excerpt. Do not invent a replacement punctuation mark.
             if boundary && SubStr(trimmed, -1) = ";" {

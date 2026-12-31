@@ -127,7 +127,9 @@ try {
     unicodeFixture := "Gefährt – tiếng Việt 日本語 " Chr(0x1F600)
     Check("explicit UTF-8 bytes round trip multilingual text", VocabReadUtf8Body(VocabUtf8Body(unicodeFixture)), unicodeFixture)
     raw["entries"][1]["example"] := "Wrong sentence."
-    ExpectError("reject changed sentence", (*) => VocabParseReply(VocabJson(raw), sentence))
+    Check("changed sentence skips only invalid row", VocabParseReply(VocabJson(raw), sentence, false, &rejected).Length, 1)
+    Check("changed sentence counts invalid row", rejected, 1)
+    ExpectError("all changed sentences rejected", (*) => VocabParseReply(VocabJson(Map("entries", [raw["entries"][1]])), sentence))
     raw["entries"][1]["example"] := sentence
     ; Reproduce the user's two-sentence example, with distinct source-local examples.
     firstSentence := "Ich denke, die Leute sollten besser informiert werden."
@@ -161,7 +163,10 @@ try {
     Check("do not split German abbreviation", VocabSourceExampleMatches("Dr. Anna hat Zweifel. Danach geht sie.", "Anna hat Zweifel."), false)
     Check("actual sentence after abbreviation accepted", VocabSourceExampleMatches("Dr. Anna hat Zweifel. Danach geht sie.", "Danach geht sie."), true)
     multiRaw["entries"][2]["example"] := "Sie sollten wissen, warum Blutspenden wichtig sind."
-    ExpectError("changed example in mixed reply still rejected", (*) => VocabParseReply(VocabJson(multiRaw), passage))
+    surviving := VocabParseReply(VocabJson(multiRaw), passage, false, &rejected)
+    Check("changed example in mixed reply omitted", surviving.Length, 1)
+    Check("valid example survives invalid row", surviving[1]["example"], firstSentence)
+    Check("mixed reply reports invalid entry", rejected, 1)
     passagePrompt := VocabPrompt(passage, "German", "English")
     Check("prompt permits exact constituent sentences", InStr(passagePrompt, "exact contiguous excerpt") > 0, true)
     Check("prompt requests local translation and spans", InStr(passagePrompt, "Translate exactly the chosen example") > 0 && InStr(passagePrompt, "relative to that example") > 0, true)
@@ -185,7 +190,10 @@ try {
     for _, altered in ["This is A.", "This is A, This is B", "this is A", "is A", "This is B.", "This is B; This is A"]
         Check("changed or clipped semicolon excerpt rejected " A_Index, VocabSourceExampleMatches(semiSource, altered), false)
     semiRaw["entries"][1]["example"] := "This is A."
-    ExpectError("mixed response still rejects invented punctuation", (*) => VocabParseReply(VocabJson(semiRaw), semiSource))
+    surviving := VocabParseReply(VocabJson(semiRaw), semiSource, false, &rejected)
+    Check("invented punctuation omitted from mixed reply", surviving.Length, 1)
+    Check("valid second semicolon example retained", surviving[1]["example"], "This is B")
+    Check("mixed semicolon rejection count", rejected, 1)
     longSemi := "This is an apple; this is a banana; this is a cherry."
     Check("adjacent semicolon clauses accepted", VocabSourceExampleMatches(longSemi, "This is an apple; this is a banana"), true)
     Check("end semicolon can stay", VocabSourceExampleMatches(longSemi, "this is a banana;"), true)
@@ -236,12 +244,54 @@ try {
         ["quoted semicolon full exact source", "Er sagt: „Ich gehe; du bleibst.“ Danach geht er.", "Er sagt: „Ich gehe; du bleibst.“", true],
         ["quoted left semicolon clause", "„Ich gehe; du bleibst.“", "„Ich gehe;", true],
         ["quoted right semicolon clause", "„Ich gehe; du bleibst.“", "du bleibst.“", true],
-        ["colon fragment not accepted", "Er denkt: Das ist wichtig.", "Das ist wichtig.", false],
+        ["colon full sentence accepted", "Er denkt: Das ist wichtig.", "Das ist wichtig.", true],
+        ["colon not a new end", "Er denkt: Das ist wichtig.", "Er denkt:", false],
+        ["no clipping within colon sentence", "Er denkt: Das ist wichtig.", "ist wichtig.", false],
+        ["colon immediately inside token not a start", "Er denkt:Das ist wichtig.", "Das ist wichtig.", false],
+        ["time colon not a start", "Der Zug kommt 12:30 Uhr.", "30 Uhr.", false],
+        ["space after numeric colon not a start", "Das Verhältnis ist 1: Zwei Teile.", "Zwei Teile.", false],
+        ["URL colon not a start", "Sie liest https://example.com und geht.", "//example.com und geht.", false],
+        ["colon inside uppercase token not a start", "Das ist KEY:VALUE und bleibt erhalten.", "VALUE und bleibt erhalten.", false],
+        ["only one word after colon not a start", "Ein Wort: Haustausch.", "Haustausch.", false],
+        ["colon lowercase list not a start", "Liste: rote und grüne Sachen.", "rote und grüne Sachen.", false],
+        ["colon commas not a sentence beginning", "Liste: Äpfel, Birnen.", "Äpfel, Birnen.", false],
+        ["colon capitalized noun label not a sentence", "Hinweis: Berlin Hauptbahnhof.", "Berlin Hauptbahnhof.", false],
+        ["colon trailing unpunctuated fragment", "Ich denke: Das ist wichtig", "Das ist wichtig", false],
+        ["colon full sentence before semicolon accepted", "Ich denke: Das ist wichtig; mehr sage ich nicht.", "Das ist wichtig", true],
+        ["quoted colon sentence accepted", "Sie sagt: " Chr(0x201E) "Ich gehe heute." Chr(0x201C), Chr(0x201E) "Ich gehe heute." Chr(0x201C), true],
         ["dash fragment not accepted", "Er geht – weil er müde ist.", "weil er müde ist.", false],
         ["comma fragment not accepted", "Er geht, weil er müde ist.", "weil er müde ist.", false]
     ] {
         Check(fixture[1], VocabSourceExampleMatches(fixture[2], fixture[3]), fixture[4])
     }
+    ; Native screenshot regression: the colon creates a legitimate
+    ; optional sentence start, while the original full sentence remains valid.
+    colonFirst := "Was ich auch interessant finde: Beim Haustausch lernt man ein Land ganz anders kennen."
+    colonSecond := "Man lebt eher wie die Menschen vor Ort."
+    colonClause := "Beim Haustausch lernt man ein Land ganz anders kennen."
+    colonSource := colonFirst " " colonSecond
+    for _, quote in [colonSource, colonFirst, colonClause, colonSecond, colonClause " " colonSecond]
+        Check("exact colon source excerpt " A_Index, VocabSourceExampleMatches(colonSource, quote), true)
+    for _, quote in ["Was ich auch interessant finde:", "Haustausch lernt man ein Land ganz anders kennen.", StrReplace(colonClause, ".", "!"), StrLower(colonClause)]
+        Check("invalid colon source excerpt " A_Index, VocabSourceExampleMatches(colonSource, quote), false)
+    colon1 := Map("expression", "der Haustausch", "meaning", "home exchange", "example", colonClause,
+        "translation", "When exchanging homes, you get to know a country quite differently.", "source_spans", [Map("text", "Haustausch")])
+    colon2 := Map("expression", "vor Ort", "meaning", "locally", "example", colonSecond,
+        "translation", "You live more like the local people.", "source_spans", [Map("text", "vor Ort")])
+    badColon := colon1.Clone()
+    badColon["example"] := StrReplace(colonClause, ".", "!")
+    colonRows := VocabParseReply(VocabJson(Map("entries", [badColon, colon1, "invalid", colon2])), colonSource, false, &rejected)
+    Check("two valid colon entries survive two invalid", colonRows.Length, 2)
+    Check("malformed and changed entries counted", rejected, 2)
+    Check("invalid duplicate cannot suppress later valid entry", colonRows[1]["example"], colonClause)
+    Check("colon highlight local to excerpt", VocabExampleHtml(colonRows[1]), 'Beim <b data-vocab-capture="1">Haustausch</b> lernt man ein Land ganz anders kennen.')
+    Check("second original sentence stays exact", colonRows[2]["example"], colonSecond)
+    Check("manual focus uses valid closest after invalid duplicate", VocabClosestEntries(colonRows, "Haustausch")[1]["expression"], "der Haustausch")
+    ExpectError("all-invalid colon reply still fails", (*) => VocabParseReply(VocabJson(Map("entries", [badColon, "invalid"])), colonSource))
+    Check("colon prompt gives precise source rule", InStr(VocabPrompt(colonSource, "German", "English"), "After a colon immediately following a letter and followed by whitespace") > 0, true)
+    capture := VocabSentenceAt("Was ich auch interessant finde: Beim ", "Haustausch", " lernt man ein Land ganz anders kennen.", true, true)
+    Check("colon does not shorten automatic sentence capture", capture["sentence"], colonFirst)
+    Check("colon capture remains verified", capture["verified"], true)
     capture := VocabSentenceAt("Er fragt: „Kommst du?“ Dann ", "wartet", " er.", true, true)
     Check("German close quote excludes preceding sentence in automatic capture", capture["sentence"], "Dann wartet er.")
     Check("German quote capture remains verified", capture["verified"], true)
@@ -344,6 +394,11 @@ try {
     cachedKey := VocabCacheKey(sentence, "Zweifel", "", "German", "English", "mode", 1)
     VocabCachePut(cache, cachedKey, rows)
     Check("cache hit", VocabCacheGet(cache, cachedKey).Length, 2)
+    VocabCachePut(cache, cachedKey, rows, 2)
+    Check("partial result cache hit", VocabCacheGet(cache, cachedKey, &cachedRejected).Length, 2)
+    Check("partial result cache preserves warning count", cachedRejected, 2)
+    Check("cache miss returns no rows", VocabCacheGet(cache, "no-such-key", &cachedRejected), "")
+    Check("cache miss clears old warning count", cachedRejected, 0)
     Check("translation language invalidates", VocabCacheGet(cache, VocabCacheKey(sentence, "Zweifel", "", "German", "Vietnamese", "mode", 1)), "")
     loop 35
         VocabCachePut(cache, String(A_Index), rows)

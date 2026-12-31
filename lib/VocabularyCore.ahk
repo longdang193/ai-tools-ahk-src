@@ -70,7 +70,7 @@ VocabPrompt(source, target, translation, requested := "", selected := "") {
     spec := "You are a vocabulary mining assistant. Return only a JSON object with an entries array, no Markdown. "
         . "The four string fields per entry are expression, meaning, example, translation. "
         . "Use " target " for expression and example, and " translation " for meaning and translation. "
-        . "Keep example exactly identical to the source text, including punctuation. For a multi-sentence or semicolon-separated source, use the whole passage or an exact contiguous excerpt of complete original sentences or semicolon-separated clauses containing the expression. A semicolon separator may be retained or excluded at the end of an excerpt; never substitute a different punctuation mark. Never rewrite, join nonadjacent sentences, or invent missing context. Translate exactly the chosen example, and give source_spans relative to that example (not the whole passage). "
+        . "Keep example exactly identical to the source text, including punctuation. For a multi-sentence or semicolon-separated source, use the whole passage or an exact contiguous excerpt of complete original sentences or semicolon-separated clauses containing the expression. A semicolon separator may be retained or excluded at the end of an excerpt. After a colon immediately following a letter and followed by whitespace, a complete capitalized multiword sentence with a lowercase word and its original terminal punctuation (or semicolon) may also be used from that exact start. A colon alone is not a new excerpt end; never substitute a different punctuation mark. When uncertain, use the whole original sentence or passage. Never rewrite, join nonadjacent sentences, or invent missing context. Translate exactly the chosen example, and give source_spans relative to that example (not the whole passage). "
         . "Optional source_spans is an array of objects {text: exact source substring, occurrence: 1-based occurrence}. "
         . "Include every meaningful component as it actually occurs (including conjugated, inflected, and discontinuous forms); exclude unrelated words. "
         . "For example, sich herausstellen may align to separate source spans 'stellte', 'sich', 'heraus'; Zweifel haben to 'Zweifel hatte'. "
@@ -181,7 +181,8 @@ VocabSourceExampleMatches(source, example, bounds := "") {
     return false
 }
 
-VocabParseReply(text, source, ask := false) {
+VocabParseReply(text, source, ask := false, &rejected := 0) {
+    rejected := 0
     text := Trim(text)
     if StrLen(text) > 160000
         throw Error("AI response exceeded the vocabulary response limit.")
@@ -193,16 +194,25 @@ VocabParseReply(text, source, ask := false) {
     entries := []
     seen := Map()
     sourceBounds := ""
+    firstError := ""
     for _, raw in result["entries"] {
-        VocabValidateEntry(raw)
-        if !ask && StrCompare(raw["example"], source, true) != 0 {
-            if !IsObject(sourceBounds)
-                sourceBounds := VocabSourceSentenceBounds(source)
-            if !VocabSourceExampleMatches(source, raw["example"], sourceBounds)
-                throw Error("The AI changed the source sentence. Regenerate to keep the original.")
+        try {
+            VocabValidateEntry(raw)
+            if !ask && StrCompare(raw["example"], source, true) != 0 {
+                if !IsObject(sourceBounds)
+                    sourceBounds := VocabSourceSentenceBounds(source)
+                if !VocabSourceExampleMatches(source, raw["example"], sourceBounds)
+                    throw Error("The AI changed the source sentence. Regenerate to keep the original.")
+            }
+            if ask && StrCompare(Trim(raw["example"]), Trim(source), false) = 0
+                throw Error("The AI copied the question instead of generating an example.")
+        } catch Error as e {
+            ; One bad example must not discard other source-grounded entries.
+            if !IsObject(firstError)
+                firstError := e
+            rejected++
+            continue
         }
-        if ask && StrCompare(Trim(raw["example"]), Trim(source), false) = 0
-            throw Error("The AI copied the question instead of generating an example.")
         example := raw["example"]
         expr := Trim(raw["expression"])
         key := StrLower(expr)
@@ -221,6 +231,8 @@ VocabParseReply(text, source, ask := false) {
         }
         entries.Push(row)
     }
+    if !entries.Length && IsObject(firstError)
+        throw firstError
     return entries
 }
 
@@ -463,16 +475,18 @@ VocabCacheNextSequence() {
     return ++sequence
 }
 
-VocabCacheGet(cache, key) {
+VocabCacheGet(cache, key, &rejected := 0) {
+    rejected := 0
     if !cache.Has(key)
         return ""
     record := cache[key]
     record["used"] := VocabCacheNextSequence()
+    rejected := record.Get("rejected", 0)
     return record["rows"]
 }
 
-VocabCachePut(cache, key, rows) {
-    cache[key] := Map("rows", rows, "used", VocabCacheNextSequence())
+VocabCachePut(cache, key, rows, rejected := 0) {
+    cache[key] := Map("rows", rows, "used", VocabCacheNextSequence(), "rejected", rejected)
     if cache.Count > 32 {
         oldestKey := "", oldest := 0
         for candidate, record in cache {

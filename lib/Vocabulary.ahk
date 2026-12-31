@@ -885,9 +885,10 @@ VocabGenerate(manual, forceRefresh := false) {
     key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration(), ask)
     ; Regenerate deliberately bypasses a warm cache; leave its prior result intact
     ; until a new response is successfully validated and accepted.
-    cached := forceRefresh ? "" : VocabCacheGet(_vocabCache, key)
+    rejected := 0
+    cached := forceRefresh ? "" : VocabCacheGet(_vocabCache, key, &rejected)
     if IsObject(cached) {
-        VocabAcceptRows(w, cached, manual, source, true, ask)
+        VocabAcceptRows(w, cached, manual, source, true, ask, rejected)
         return
     }
     prompt := ask ? VocabAskPrompt(source, state["target"], state["translation"]) : VocabPrompt(source, state["target"], state["translation"], requested, selected)
@@ -995,17 +996,17 @@ VocabResult(w, source, requested, key, manual, ask, text, truncated) {
     try {
         if truncated
             throw Error("Provider output was truncated. Increase the mining token limit.")
-        entries := VocabParseReply(text, source, ask)
+        entries := VocabParseReply(text, source, ask, &rejected)
         if manual
             entries := VocabClosestEntries(entries, requested)
-        VocabCachePut(_vocabCache, key, entries)
-        VocabAcceptRows(w, entries, manual, source, false, ask)
+        VocabCachePut(_vocabCache, key, entries, rejected)
+        VocabAcceptRows(w, entries, manual, source, false, ask, rejected)
     } catch as e {
         w["status"].Text := "No usable response: " e.Message
     } finally VocabShowDetails()
 }
 
-VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
+VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejected := 0) {
     if w["ask"] != ask || StrCompare(Trim(w["source"].Value), source, true) != 0 {
         w["status"].Text := "Input changed; result cached. Generate for the current text."
         return
@@ -1041,7 +1042,8 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false) {
             retainedEdits[entry] := w["rowEdits"][entry]
     w["rowEdits"] := retainedEdits
     w["resultSource"] := source
-    w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "") " · Double-click a word or meaning to edit."
+    detail := rejected ? rejected " invalid entr" (rejected = 1 ? "y" : "ies") " skipped; regenerate for more." : "Double-click a word or meaning to edit."
+    w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "") " · " detail
     VocabRenderRows()
 }
 

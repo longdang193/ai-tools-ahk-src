@@ -559,6 +559,38 @@ try {
     Check("cached left clause receipt remains confirmed", w["list"].GetText(1, 3), "Added")
     Check("cached right clause receipt remains confirmed", w["list"].GetText(2, 3), "Added")
     Check("cache reuse never adds notes", VocabAnkiRequest(endpoint, "testStats")["adds"], before["adds"]+2)
+    ; Actual Windows GUI and provider callback, but entirely loopback.
+    colonSource := "Was ich auch interessant finde: Beim Haustausch lernt man ein Land ganz anders kennen. Man lebt eher wie die Menschen vor Ort."
+    w["source"].Value := colonSource
+    w["selected"] := ""
+    VocabInvalidateSource()
+    before := VocabAnkiRequest(endpoint, "testStats")
+    VocabGenerate(false)
+    WaitResult()
+    Check("colon response costs one request", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("colon reply yields two valid native results", w["list"].GetCount(), 2)
+    Check("partial response warning visible", InStr(w["status"].Text, "1 invalid entry skipped") > 0, true)
+    Check("whole colon source stays visible", w["source"].Value, colonSource)
+    Check("colon rows remain current", VocabRowsCurrent(w), true)
+    Check("verbatim colon excerpt accepted", w["rows"][1]["example"], "Beim Haustausch lernt man ein Land ganz anders kennen.")
+    Check("source highlight stays within excerpt", VocabExampleHtml(w["rows"][1]),
+        'Beim <b data-vocab-capture="1">Haustausch</b> lernt man ein Land ganz anders kennen.')
+    VocabGenerate(false)
+    Check("partial cache avoids extra request", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+1)
+    Check("partial cache retains rejection warning", InStr(w["status"].Text, "1 invalid entry skipped") > 0, true)
+    VocabAnkiRequest(endpoint, "testSetExampleMode", Map("mode", "colon_all_invalid"))
+    VocabGenerate(false, true)
+    WaitResult()
+    Check("all-invalid regeneration keeps valid previous rows", w["list"].GetCount(), 2)
+    Check("all-invalid regeneration shows useful error", InStr(w["status"].Text, "No usable response: The AI changed the source sentence") > 0, true)
+    Check("regeneration actually requested", VocabAnkiRequest(endpoint, "testStats")["ai"], before["ai"]+2)
+    VocabSelectAll()
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint, "testStats")
+    Check("only valid colon entries exported", stats["adds"], before["adds"]+2)
+    queue := VocabLoadState()["queue"]
+    Check("exact colon example persisted", queue[queue.Length-1]["entry"]["example"], "Beim Haustausch lernt man ein Land ganz anders kennen.")
+    Check("second colon example persisted", queue[queue.Length]["entry"]["example"], "Man lebt eher wie die Menschen vor Ort.")
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {

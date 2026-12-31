@@ -77,6 +77,18 @@ const server = http.createServer((req, res) => {
             generated("Ist das der richtige Zug nach ...?", "Is this the right train to ...?", "Ist das der richtige Zug nach Dresden?", "Is this the right train to Dresden?", "der richtige Zug nach")
           ];
           result = {choices: [{message: {content: JSON.stringify({entries: askEntries})}, finish_reason: "stop"}]};
+        } else if (context.source === "Was ich auch interessant finde: Beim Haustausch lernt man ein Land ganz anders kennen. Man lebt eher wie die Menschen vor Ort.") {
+          if (!message.includes("After a colon immediately following a letter and followed by whitespace") || !message.includes("relative to that example"))
+            throw new Error("Missing colon source grounding guidance");
+          const valid = [
+            {expression: "der Haustausch", meaning: "home exchange", example: "Beim Haustausch lernt man ein Land ganz anders kennen.",
+              translation: "When exchanging homes, you get to know a country quite differently.", source_spans: [{text: "Haustausch"}]},
+            {expression: "vor Ort", meaning: "locally", example: "Man lebt eher wie die Menschen vor Ort.",
+              translation: "You live more like the local people.", source_spans: [{text: "vor Ort"}]}
+          ];
+          const invalid = {...valid[0], example: "Beim Haustausch lernt man ein Land ganz anders kennen!"};
+          result = {choices: [{message: {content: JSON.stringify({entries: stats.exampleMode === "colon_all_invalid"
+            ? [invalid] : [invalid, ...valid]})}, finish_reason: "stop"}]};
         } else if (context.source === "Wir warten auf den Zug; der Fahrplan hat sich geändert.") {
           if (!message.includes("semicolon-separated clauses") || !message.includes("relative to that example"))
             throw new Error("Missing semicolon source grounding guidance");
