@@ -175,6 +175,7 @@ Run-DeterministicTest -Label "tests/vocabulary-capture-check.ahk" -ScriptPath (J
 Run-DeterministicTest -Label "tests/vocabulary-chrome-bridge-check.ahk" -ScriptPath (Join-Path $testsDir "vocabulary-chrome-bridge-check.ahk")
 Run-DeterministicTest -Label "tests/subtitle-translation-check.ahk" -ScriptPath (Join-Path $testsDir "subtitle-translation-check.ahk")
 Run-DeterministicTest -Label "tests/vocabulary-capture-roundtrip-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-capture-roundtrip-check.ahk")
+Run-DeterministicTest -Label "tests/vocabulary-auto-generate-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-auto-generate-check.ahk")
 Run-DeterministicTest -Label "tests/runtime-checks.ahk" -ScriptPath (Join-Path $testsDir "runtime-checks.ahk")
 Run-DeterministicTest -Label "tests/markdown-output-safety-check.ahk" -ScriptPath (Join-Path $testsDir "markdown-output-safety-check.ahk")
 Write-Host "Running tests/first-run-setup-check.ps1"

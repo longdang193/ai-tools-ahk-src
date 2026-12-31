@@ -3,7 +3,14 @@
 ; text is sent; no source app is edited by this feature.
 
 VocabNewState() {
-    return Map("version", 1, "target", "German", "translation", "English", "deck", "", "model", "", "fields", ["", "", "", ""], "queue", [])
+    return Map("version", 1, "target", "German", "translation", "English", "deck", "", "model", "", "fields", ["", "", "", ""], "queue", [], "autoGenerate", false)
+}
+
+; Optional local preference. Missing (existing installations) or malformed
+; values fail closed rather than authorizing an automatic provider request.
+VocabAutoGenerateEnabled(state) {
+    value := state.Get("autoGenerate", false)
+    return Type(value) = "Integer" && value = 1
 }
 
 VocabStatePath() {
@@ -43,6 +50,7 @@ VocabLoadState(path := "") {
         VocabValidateEntry(row["entry"])
         VocabValidateMapping(row["destination"])
     }
+    state["autoGenerate"] := VocabAutoGenerateEnabled(state)
     return state
 }
 

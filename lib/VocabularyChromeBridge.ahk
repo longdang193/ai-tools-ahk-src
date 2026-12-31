@@ -22,11 +22,11 @@ VocabChromePayload(payload) {
         return ""
     if start < 0 || end <= start || end > StrLen(sentence) || StrCompare(SubStr(sentence, start+1, end-start), expression, true) != 0
         return ""
-    return Map("sentence", sentence, "selected", expression, "verified", false, "prefill", true)
+    return Map("sentence", sentence, "selected", expression, "verified", false, "prefill", true, "captionVerified", true)
 }
 
 VocabChromeCopyData(wParam, lParam, msg, hwnd) {
-    global _vocabChromeBridge, _vocabChromeManaging, _vocabModal, _vocabBusy, _vocabChromeTranslator
+    global _vocabChromeBridge, _vocabChromeManaging, _vocabModal, _vocabBusy, _vocabChromeTranslator, _vocabCaptureDispatch
     if !IsObject(_vocabChromeBridge) || hwnd != _vocabChromeBridge.Hwnd
         return
     Critical("On")
@@ -46,7 +46,7 @@ VocabChromeCopyData(wParam, lParam, msg, hwnd) {
         } catch
             return 0
     }
-    if _vocabChromeManaging || _vocabBusy || IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+    if _vocabChromeManaging || (IsSet(_vocabCaptureDispatch) && _vocabCaptureDispatch) || _vocabBusy || IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return 2
     try {
         json := StrGet(ptr, size//2-1, "UTF-16")
@@ -54,7 +54,7 @@ VocabChromeCopyData(wParam, lParam, msg, hwnd) {
         if !IsObject(payload)
             return 0
         ; Keep Chrome focused so Space resumes playback immediately.
-        VocabShow(payload, false, false, false)
+        VocabShow(payload, false, true, false)
         return 1
     } catch {
         return 0

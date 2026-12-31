@@ -6,6 +6,7 @@ global _vocabCache := Map()
 global _vocabState := ""
 global _vocabBusy := false
 global _vocabModal := ""
+global _vocabCaptureDispatch := false
 
 VocabMine(*) {
     if IsObject(_vocabModal) {
@@ -120,12 +121,28 @@ VocabEnsureState() {
     return _vocabState
 }
 
-VocabShow(source, ask := false, autoGenerate := true, activate := true) {
+VocabShow(source, ask := false, newCapture := true, activate := true) {
+    global _vocabCaptureDispatch
+    ; A new capture cannot interrupt the source/anchor/window update. The
+    ; bridge's low-numbered WM_COPYDATA message can interrupt Critical, so
+    ; its admission check also observes this guard.
+    previousCritical := A_IsCritical
+    Critical("On")
+    _vocabCaptureDispatch := true
+    try VocabOpenCapture(source, ask, newCapture, activate)
+    finally {
+        _vocabCaptureDispatch := false
+        Critical(previousCritical)
+    }
+}
+
+VocabOpenCapture(source, ask, newCapture, activate) {
     global _vocabWindow
     state := VocabEnsureState()
     if !IsObject(_vocabWindow)
         _vocabWindow := VocabBuildWindow()
     w := _vocabWindow
+    VocabCancelPendingAuto(w)
     VocabEndCellEdit(w, false)
     if w["ask"] != ask
         w["drafts"][w["ask"] ? "ask" : "mine"] := w["source"].Value
@@ -151,8 +168,72 @@ VocabShow(source, ask := false, autoGenerate := true, activate := true) {
     VocabShowWindow(w, activate)
     if ask
         w["source"].Focus()
-    if !ask && autoGenerate && w["verified"] && !ParseBooleanValue(GetSetting("settings", "confirm_before_send", true), true)
+    if !ask && newCapture && VocabAutoGenerateEnabled(state) && VocabCanAutoGenerateSource(source)
+        VocabScheduleAutoGenerate(w)
+}
+
+VocabCanAutoGenerateSource(source) {
+    ; UIA verified sentences and the bridge's validated exact caption/expression
+    ; are explicit captures. An uncertain clipboard fallback must be reviewed.
+    if source.Get("blocked", false) || !(source.Get("verified", false) || source.Get("captionVerified", false))
+        return false
+    sentence := Trim(source.Get("sentence", ""), " `t`r`n")
+    selected := Trim(source.Get("selected", ""), " `t`r`n")
+    return sentence != "" && StrLen(sentence) <= 4000 && selected != "" && InStr(sentence, selected, true)
+}
+
+VocabCancelPendingAuto(w) {
+    ; One shared one-shot timer, never a polling loop. A manual action or
+    ; replacement capture consumes the pending auto-generation immediately.
+    if IsObject(w.Get("autoCapture", "")) {
+        w["autoCapture"] := ""
+        SetTimer(VocabRunAutoGenerate, 0)
+    }
+}
+
+VocabScheduleAutoGenerate(w) {
+    w["autoCapture"] := Map("source", w["source"].Value, "selected", w["selected"])
+    ; In particular, do not start provider work inside the synchronous Chrome
+    ; WM_COPYDATA handler. Acknowledge and return to the browser first.
+    SetTimer(VocabRunAutoGenerate, -1)
+}
+
+VocabRunAutoGenerate() {
+    global _vocabWindow, _vocabBusy, _vocabModal, _vocabCaptureDispatch
+    ; Claim the capture before starting the existing asynchronous request.
+    ; WM_COPYDATA may interrupt even a critical AHK thread, so the bridge
+    ; observes this short-lived admission guard as well.
+    previousCritical := A_IsCritical
+    Critical("On")
+    _vocabCaptureDispatch := true
+    try {
+        w := _vocabWindow
+        if !IsObject(w)
+            return
+        pending := w.Get("autoCapture", "")
+        if !IsObject(pending)
+            return
+        VocabCancelPendingAuto(w)
+        ; User edits, settings/mode changes, hiding the popup, or another request
+        ; cancel the automatic action. Never retry a skipped capture in background.
+        if w["ask"] || _vocabBusy || IsObject(_vocabModal) || IsRequestOrCaptureBusy()
+            || !VocabAutoGenerateEnabled(VocabEnsureState())
+            || !DllCall("IsWindowVisible", "ptr", w["gui"].Hwnd, "int")
+            || StrCompare(w["source"].Value, pending["source"], true) != 0
+            || StrCompare(w["selected"], pending["selected"], true) != 0
+            return
         VocabGenerate(false)
+    } finally {
+        _vocabCaptureDispatch := false
+        Critical(previousCritical)
+    }
+}
+
+VocabHideWindow(w) {
+    VocabCancelPendingAuto(w)
+    VocabEndCellEdit(w, true)
+    w["gui"].Hide()
+    return 1
 }
 
 VocabSwitchMode(*) {
@@ -225,8 +306,8 @@ VocabBuildWindow() {
     settings.OnEvent("Click", VocabSettings)
     exports.OnEvent("Click", VocabQueue)
     cancel.OnEvent("Click", (*) => VocabCancel())
-    close.OnEvent("Click", (*) => (VocabEndCellEdit(w, true), g.Hide()))
-    g.OnEvent("Close", (*) => (VocabEndCellEdit(w, true), g.Hide(), 1))
+    close.OnEvent("Click", (*) => VocabHideWindow(w))
+    g.OnEvent("Close", (*) => VocabHideWindow(w))
     g.OnEvent("Escape", (*) => VocabEscape(g))
     g.OnEvent("Size", VocabOnSize.Bind(w))
     VocabInstallWindowHandlers()
@@ -471,6 +552,7 @@ VocabInvalidateSource() {
     if !IsObject(_vocabWindow)
         return
     w := _vocabWindow
+    VocabCancelPendingAuto(w)
     if w["rows"].Length && !VocabRowsCurrent(w) {
         VocabEndCellEdit(w, false)
         w["rows"] := []
@@ -865,6 +947,7 @@ VocabGenerate(manual, forceRefresh := false) {
         return
     }
     w := _vocabWindow, state := VocabEnsureState()
+    VocabCancelPendingAuto(w)
     VocabEndCellEdit(w, true)
     source := Trim(w["source"].Value)
     ask := w["ask"]
@@ -1056,7 +1139,7 @@ VocabEscape(g) {
     if CanCancelActiveRequest() && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
         VocabCancel()
     else
-        g.Hide()
+        VocabHideWindow(_vocabWindow)
 }
 
 VocabRequestCancelled(w) {
@@ -1159,10 +1242,17 @@ VocabAddSelectedWith(caller) {
     }
 }
 
+VocabAddAutoGenerateOption(g, state) {
+    option := g.AddCheckBox("xm w480 Checked" (VocabAutoGenerateEnabled(state) ? 1 : 0), "Auto-generate on capture (sends text to AI without review)")
+    g.AddText("xm w480", "Verified selections and Subtitle Mine only. Unverified or pasted text and Ask && Mine stay manual.")
+    return option
+}
+
 VocabSettings(*) {
     global _vocabWindow, _vocabBusy, _vocabModal
     if IsRequestOrCaptureBusy() || _vocabBusy || IsObject(_vocabModal)
         return
+    VocabCancelPendingAuto(_vocabWindow)
     VocabEndCellEdit(_vocabWindow, true)
     state := VocabEnsureState()
     g := Gui("+Owner" _vocabWindow["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Settings")
@@ -1173,6 +1263,7 @@ VocabSettings(*) {
     g.AddText("xm", "Translation language")
     translation := g.AddEdit("xm w480", state["translation"])
     g.AddText("xm w480", "AI provider: " GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode")) " (shared AI Tools settings)")
+    autoGenerate := VocabAddAutoGenerateOption(g, state)
     ; Managed in the existing settings; action applies immediately and does
     ; not modify the language, provider settings, deck or export queue.
     VocabChromeSettingsControls(g)
@@ -1189,7 +1280,7 @@ VocabSettings(*) {
     refresh := g.AddButton("xm w135", "Refresh from Anki")
     save := g.AddButton("x+8 w120 Default", "Save")
     close := g.AddButton("x+8 w100", "Cancel")
-    data := Map("gui", g, "target", target, "translation", translation, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
+    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
     refresh.OnEvent("Click", (*) => VocabLoadDestinations(data, state))
     model.OnEvent("Change", (*) => VocabLoadModelFields(data, state))
     save.OnEvent("Click", (*) => VocabSaveSettings(data, state))
@@ -1256,6 +1347,7 @@ VocabSaveSettings(data, state) {
             throw Error("Enter both languages (up to 80 characters).")
         updated := state.Clone()
         updated["target"] := target, updated["translation"] := translation
+        updated["autoGenerate"] := data["autoGenerate"].Value = 1
         if data["loaded"] && (data["deck"].Text != "" || data["model"].Text != "") {
             fields := []
             for _, control in data["fields"]
@@ -1293,6 +1385,7 @@ VocabQueue(*) {
     global _vocabWindow, _vocabBusy, _vocabModal
     if IsRequestOrCaptureBusy() || _vocabBusy || IsObject(_vocabModal)
         return
+    VocabCancelPendingAuto(_vocabWindow)
     VocabEndCellEdit(_vocabWindow, true)
     state := VocabEnsureState()
     g := Gui("+Owner" _vocabWindow["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Export list")
