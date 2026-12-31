@@ -11,6 +11,7 @@
 #Include ..\lib\VocabularySelection.ahk
 #Include ..\lib\VocabularyCore.ahk
 #Include ..\lib\Vocabulary.ahk
+#Include ..\lib\VocabularyChromeBridge.ahk
 
 SETTINGS_FILE := A_Temp "\ahk-vocab-test-" A_TickCount ".ini"
 stateFile := SETTINGS_FILE ".json"

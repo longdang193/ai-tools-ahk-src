@@ -26,7 +26,6 @@
     "res/wait-2.ani",
     "lib/VocabularyChromeBridge.ahk",
     "chrome-bridge/NativeHost.cs",
-    "chrome-bridge/Install.ps1",
     "chrome-bridge/README.md"
   ],
   "forbiddenPatterns": [

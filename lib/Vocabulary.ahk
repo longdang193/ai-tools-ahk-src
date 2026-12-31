@@ -1173,6 +1173,9 @@ VocabSettings(*) {
     g.AddText("xm", "Translation language")
     translation := g.AddEdit("xm w480", state["translation"])
     g.AddText("xm w480", "AI provider: " GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode")) " (shared AI Tools settings)")
+    ; Managed in the existing settings; action applies immediately and does
+    ; not modify the language, provider settings, deck or export queue.
+    VocabChromeSettingsControls(g)
     g.AddText("xm", "Anki deck")
     deck := g.AddDropDownList("xm w480", [])
     g.AddText("xm", "Existing Anki note type")

@@ -11,6 +11,7 @@
 #Include ..\lib\VocabularySelection.ahk
 #Include ..\lib\VocabularyCore.ahk
 #Include ..\lib\Vocabulary.ahk
+#Include ..\lib\VocabularyChromeBridge.ahk
 
 root := A_Temp "\vocab-loopback-" A_TickCount "-" DllCall("GetCurrentProcessId", "uint")
 DirCreate(root)

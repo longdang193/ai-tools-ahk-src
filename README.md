@@ -204,4 +204,4 @@ TheArkive (JXON_ahk2, M-ArkDown_ahk2), iseahound (SetSystemCursor), and the AHK 
 
 ### Subtitle Mine for Chrome
 
-The optional local bridge in [chrome-bridge](chrome-bridge/README.md) lets the matching Subtitle Mine Chrome extension open the existing Vocabulary Capture review window with the original sentence and selected expression. It never automatically calls AI or writes to Anki. Install once, then reload AI Tools.
+The optional local bridge in [chrome-bridge](chrome-bridge/README.md) lets the matching Subtitle Mine Chrome extension open the existing Vocabulary Capture review window with the original sentence and selected expression. It never automatically calls AI or writes to Anki. In the AI Tools tray menu > Chrome subtitle mining, or Vocabulary Capture > Settings, click Enable / repair Chrome integration once. AI Tools maintains the helper automatically on subsequent reloads.

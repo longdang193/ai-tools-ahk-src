@@ -179,7 +179,7 @@ InitTrayMenu()
 
 ;# Setup hotkeys
 ApplyInitialHotkeys()
-VocabRegisterChromeBridge()
+SetTimer(VocabChromeStartup, -1)
 
 HandleApplicationExit(exitReason, exitCode) {
     SetTimer(CheckSettings, 0)
