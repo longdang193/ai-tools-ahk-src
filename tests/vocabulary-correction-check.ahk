@@ -67,6 +67,8 @@ try {
     CheckRejected("lost negation", "Das ist nicht richtig.", "Das ist richtig.")
     Check("negation is rejected even inside the edit budget", VocabCorrectionPreservesContent("Das ist nicht richtig, und wir müssen diese lange Aussage sorgfältig überprüfen.", "Das ist richtig, und wir müssen diese lange Aussage sorgfältig überprüfen.","German"), false)
     Check("sentence removal is rejected independently of negation", VocabCorrectionPreservesContent("Ja. Das war nur einer ihrer speziellen Freunde.",fixed,"German"), false)
+    Check("typographic apostrophe keeps contraction polarity", VocabCorrectionPreservesContent("I don't think so.", "I don’t think so.", "English"), true)
+    Check("German compound negation remains protected", VocabCorrectionPreservesContent("Das ist keinesfalls der richtige Zug.", "Das ist der richtige Zug.", "German"), false)
     CheckRejected("lost short sentence", "Nein. Das war nur einer ihrer speziellen Freunde.", fixed)
     CheckRejected("changed decimal", "Es kostet 3.14 Euro.", "Es kostet 3.15 Euro.")
     CheckRejected("lost paragraph separator", "Das ist gut.`nDas ist richtig.", "Das ist gut. Das ist richtig.")

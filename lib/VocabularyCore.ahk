@@ -107,7 +107,7 @@ VocabCorrectionAutomatic(source, corrected, target) {
 VocabCorrectionMatches(text, pattern) {
     items := [], pos := 1
     while found := RegExMatch(text, pattern, &m, pos) {
-        items.Push(StrLower(m[0]))
+        items.Push(StrReplace(StrLower(m[0]), "’", "'"))
         pos := found + m.Len
     }
     return items
@@ -129,7 +129,7 @@ VocabCorrectionPreservesContent(source, corrected, target) {
     candidate := VocabCorrectionNumericIdentity(corrected, target)
     if StrCompare(JoinArray(VocabCorrectionMatches(original,digits), Chr(31)), JoinArray(VocabCorrectionMatches(candidate,digits), Chr(31)), true) != 0
         return false
-    negation := "i)(?<![\p{L}\p{N}])(?:nicht|kein(?:e|en|em|er|es)?|nie|niemals|niemand(?:en|em|es)?|nichts|ohne|weder|nein|not|never|no|none|without|neither|nor|nothing|nobody)(?![\p{L}\p{N}])|n['’]t(?![\p{L}\p{N}])"
+    negation := "i)(?<![\p{L}\p{N}])(?:nicht|kein(?:e|en|em|er|es)?|nie|niemals|niemand(?:en|em|es)?|nichts|ohne|weder|nein|keinesfalls|keinerlei|nirgendwo|not|never|no|none|without|nowhere|neither|nor|nothing|nobody)(?![\p{L}\p{N}])|n['’]t(?![\p{L}\p{N}])"
     if StrCompare(JoinArray(VocabCorrectionMatches(source,negation), Chr(31)), JoinArray(VocabCorrectionMatches(corrected,negation), Chr(31)), true) != 0
         return false
     for _, separator in ["[.!?…。！？]+", ";", "\R"] {
