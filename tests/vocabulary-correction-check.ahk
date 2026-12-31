@@ -57,6 +57,8 @@ try {
     raw := "Das war nur 1 ihrer speziellen Freunde."
     fixed := "Das war nur einer ihrer speziellen Freunde."
     Check("narrow contextual number correction automatically safe", Parse(raw,fixed)["review"], false)
+    CheckRejected("incomplete partitive cannot auto-expand", "1 ihrer", "einer ihrer")
+
     Check("exact text safe", Parse(raw,raw)["review"], false)
     Check("horizontal whitespace safe", Parse("Das  ist gut.", "Das ist gut.")["review"], false)
     Check("lexical changes require review", Parse("Das war nur einer ihrer speziellem Freunde.",fixed)["review"], true)

@@ -89,7 +89,7 @@ VocabCorrectionPrompt(source, target) {
 VocabNormalizeOnePronoun(source, target) {
     if StrCompare(target, "German", false) != 0 && StrCompare(target, "Deutsch", false) != 0
         return source
-    return RegExReplace(source, "(?<![\p{L}\p{N}.,:+/−-])1(?=[ \t]+(?:ihrer|seiner|unserer|eurer|meiner|deiner|Ihrer)\b)", "einer")
+    return RegExReplace(source, "(?<![\p{L}\p{M}\p{N}.,:+/−-])1(?=[ \t]+(?:ihrer|seiner|unserer|eurer|meiner|deiner|Ihrer)[ \t]+\p{L})", "einer")
 }
 
 VocabCorrectionAutomatic(source, corrected, target) {
@@ -116,7 +116,7 @@ VocabCorrectionMatches(text, pattern) {
 VocabCorrectionNumericIdentity(text, target) {
     if StrCompare(target, "German", false) != 0 && StrCompare(target, "Deutsch", false) != 0
         return text
-    return RegExReplace(text, "i)(?<![\p{L}\p{N}.,:+/−-])einer(?=[ \t]+(?:ihrer|seiner|unserer|eurer|meiner|deiner)\b)", "1")
+    return RegExReplace(text, "i)(?<![\p{L}\p{M}\p{N}.,:+/−-])einer(?=[ \t]+(?:ihrer|seiner|unserer|eurer|meiner|deiner)[ \t]+\p{L})", "1")
 }
 
 VocabCorrectionPreservesContent(source, corrected, target) {
@@ -129,7 +129,7 @@ VocabCorrectionPreservesContent(source, corrected, target) {
     candidate := VocabCorrectionNumericIdentity(corrected, target)
     if StrCompare(JoinArray(VocabCorrectionMatches(original,digits), Chr(31)), JoinArray(VocabCorrectionMatches(candidate,digits), Chr(31)), true) != 0
         return false
-    negation := "i)(?<![\p{L}\p{N}])(?:nicht|kein(?:e|en|em|er|es)?|nie|niemals|niemand(?:en|em|es)?|nichts|ohne|weder|nein|keinesfalls|keinerlei|nirgendwo|not|never|no|none|without|nowhere|neither|nor|nothing|nobody)(?![\p{L}\p{N}])|n['’]t(?![\p{L}\p{N}])"
+    negation := "i)(?<![\p{L}\p{M}\p{N}])(?:nicht|kein(?:e|en|em|er|es)?|nie|niemals|niemand(?:en|em|es)?|nichts|ohne|weder|nein|keinesfalls|keinerlei|nirgendwo|not|never|no|none|without|nowhere|neither|nor|nothing|nobody)(?![\p{L}\p{M}\p{N}])|n['’]t(?![\p{L}\p{M}\p{N}])"
     if StrCompare(JoinArray(VocabCorrectionMatches(source,negation), Chr(31)), JoinArray(VocabCorrectionMatches(corrected,negation), Chr(31)), true) != 0
         return false
     for _, separator in ["[.!?…。！？]+", ";", "\R"] {
