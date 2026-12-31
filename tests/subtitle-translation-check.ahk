@@ -160,6 +160,47 @@ try VocabChromeTranslationPrepare(p)
 catch
     rejected := true
 Check(rejected, "invalid translation route silently used another provider")
+
+; DeepSeek shares Chat Completions, not OpenAI's credentials or reasoning controls.
+_settingsCache["mode_deepseek_flash.endpoint"] := "https://api.deepseek.com/chat/completions"
+_settingsCache["mode_deepseek_flash.model"] := "deepseek-flash"
+_settingsCache["mode_deepseek_flash.reasoning_effort"] := "none"
+_settingsCache["settings.default_api_key"] := "mock-openai-only"
+_settingsCache["settings.default_api_key_gemini"] := "mock-gemini-only"
+_settingsCache["settings.default_api_key_deepseek"] := "mock-deepseek-only"
+_settingsCache["subtitle_translation.mode"] := "mode_deepseek_flash"
+_settingsCache.Delete("subtitle_translation.model")
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["provider"] = "deepseek" && prepared["endpoint"] = "https://api.deepseek.com/chat/completions", "DeepSeek endpoint routing")
+Check(prepared["body"]["model"] = "deepseek-flash" && prepared["body"]["reasoning_effort"] = "none", "DeepSeek Flash request body")
+Check(prepared["apiKey"] = "mock-deepseek-only" && GetProviderAuthHeaders("deepseek", prepared["apiKey"])["Authorization"] = "Bearer mock-deepseek-only", "DeepSeek dedicated key/auth")
+Check(!GetBody("custom", "prompt_example", "prompt", "", "").Has("reasoning_effort"), "DeepSeek reasoning leaked to another provider")
+Check(DetectProvider("https://api.deepseek.com.evil.example/chat/completions") = "openai", "Lookalike host classified as DeepSeek")
+Check(DetectProvider("https://other.example/api.deepseek.com/chat/completions") = "openai", "Path classified as DeepSeek")
+Check(DetectProvider("https://api.deepseek.com@other.example/chat/completions") = "openai", "Userinfo classified as DeepSeek")
+Check(GetProviderKeyField("openai") = "default_api_key" && GetProviderKeyField("gemini") = "default_api_key_gemini", "Other provider key routing changed")
+_settingsCache["mode_deepseek_flash.api_key"] := "mock-mode-key"
+Check(VocabChromeTranslationPrepare(p)["apiKey"] = "mock-mode-key", "Mode-specific DeepSeek key not respected")
+_settingsCache.Delete("mode_deepseek_flash.api_key")
+_settingsCache.Delete("settings.default_api_key_deepseek")
+rejected := false
+try VocabChromeTranslationPrepare(p)
+catch
+    rejected := true
+Check(rejected, "DeepSeek request reused another provider's credential")
+_settingsCache["settings.default_api_key_deepseek"] := "mock-deepseek-only"
+_settingsCache["subtitle_translation.model"] := "deepseek-v4-pro"
+_settingsCache["subtitle_translation.reasoning_effort"] := "high"
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["body"]["model"] = "deepseek-v4-pro" && prepared["body"]["reasoning_effort"] = "high", "Task-specific Pro/effort override not respected")
+_settingsCache["subtitle_translation.reasoning_effort"] := "bogus"
+rejected := false
+try VocabChromeTranslationPrepare(p)
+catch
+    rejected := true
+Check(rejected, "Invalid DeepSeek effort accepted")
+result := VocabChromeTranslationParse(VocabJson(Map("choices", [Map("message", Map("reasoning_content", "ignore me", "content", '["One","Two"]'), "finish_reason", "stop")])), "deepseek", 2)
+Check(result.Length = 2 && result[1] = "One" && result[2] = "Two", "DeepSeek final answer parsing or reasoning leak")
 _settingsCache.Clear()
 
 ; Provider raw byte cap is separate from the UTF-8 encoded pipe cap.

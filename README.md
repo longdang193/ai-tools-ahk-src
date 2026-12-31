@@ -27,7 +27,7 @@ Almost anywhere in Windows where you can enter text.
 
 To get started, first download and extract the [latest release](https://github.com/ecornell/ai-tools-ahk/releases) .zip file. If you already have [AutoHotkey](https://www.autohotkey.com) installed, simply run `AI-Tools.ahk`. If not, use the .exe version, which allows you to use the script without having AutoHotkey installed. The script doesn't install anything and is portable, so you can run it from any location. 
 
-On first launch, the setup wizard offers **OpenAI** and **Google Gemini**, asks for that provider's API key, and creates `settings.ini` with the matching provider selected. If setup cannot finish writing the file, launch the script again to retry. An existing `settings.ini` is left in place.
+On first launch, the setup wizard offers **OpenAI**, **Google Gemini**, and **DeepSeek**, asks for that provider's API key, and creates `settings.ini` with the matching provider selected. If setup cannot finish writing the file, launch the script again to retry. An existing `settings.ini` is left in place.
 
 If you set up manually by copying `settings.ini.default` to `settings.ini`, its configured default provider is **9Router**. Edit `default_mode` and the matching API key setting to use another configured provider. The wizard choices and the template's manual setup default are separate configuration paths.
 
@@ -135,6 +135,13 @@ This tool supports multiple AI API providers:
 - **Models**: gemini-2.5-flash, gemini-2.5-flash-lite, etc.
 - **API Key**: [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
 - **Documentation**: [Gemini API Docs](https://ai.google.dev/gemini-api/docs)
+
+### DeepSeek
+- **Endpoint**: `https://api.deepseek.com/chat/completions`
+- **Models**: `deepseek-flash` and `deepseek-v4-pro` (see [current official model list](https://api-docs.deepseek.com/quick_start/pricing/)).
+- **API key**: [DeepSeek platform](https://platform.deepseek.com/api_keys), configured as `default_api_key_deepseek` in [settings] or `api_key` in the relevant mode. It is never taken from the OpenAI/9Router or Gemini default key.
+- **Profiles**: `mode_deepseek_flash` and `mode_deepseek_v4_pro`. Both default to non-thinking mode (`reasoning_effort=none`); optionally use `low`, `high`, or `max` for tasks that need reasoning. This may increase latency and output-token usage.
+- For existing settings.ini, add the key and desired profile sections from settings.ini.default (do not overwrite your file). Set the desired task's mode and optionally model, then reload settings. For existing custom direct DeepSeek routes, keep the mode-specific key or move its existing DeepSeek key to this new dedicated field.
 
 ### 9Router (OpenAI-compatible proxy)
 - **Endpoint**: `http://127.0.0.1:20128/v1/chat/completions` (example)

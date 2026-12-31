@@ -80,18 +80,20 @@ if not (FileExist(SETTINGS_FILE)) {
     ; Add buttons for each provider
     openaiBtn := providerGui.Add("Button", "x20 y60 w360 h50", "OpenAI")
     geminiBtn := providerGui.Add("Button", "x20 y120 w360 h50", "Google Gemini")
-    cancelBtn := providerGui.Add("Button", "x20 y180 w360 h40", "Cancel")
+    deepseekBtn := providerGui.Add("Button", "x20 y180 w360 h50", "DeepSeek")
+    cancelBtn := providerGui.Add("Button", "x20 y240 w360 h40", "Cancel")
 
     ; Store selection in GUI object
     providerGui.selectedProvider := ""
 
     openaiBtn.OnEvent("Click", (*) => (providerGui.selectedProvider := "openai", providerGui.Hide()))
     geminiBtn.OnEvent("Click", (*) => (providerGui.selectedProvider := "gemini", providerGui.Hide()))
+    deepseekBtn.OnEvent("Click", (*) => (providerGui.selectedProvider := "deepseek", providerGui.Hide()))
     cancelBtn.OnEvent("Click", (*) => (providerGui.selectedProvider := "cancel", providerGui.Hide()))
     providerGui.OnEvent("Close", (*) => (providerGui.selectedProvider := "cancel", providerGui.Hide()))
     providerGui.OnEvent("Escape", (*) => (providerGui.selectedProvider := "cancel", providerGui.Hide()))
 
-    providerGui.Show("w400 h240")
+    providerGui.Show("w400 h300")
 
     ; Wait for user to make a selection
     while (providerGui.selectedProvider == "") {
@@ -116,6 +118,14 @@ if not (FileExist(SETTINGS_FILE)) {
         defaultMode := "mode_chat_completion"
         settingsSection := "settings"
         apiKeyField := "default_api_key"
+    } else if (selectedProvider == "deepseek") {
+        api_key := InputBox("Enter your DeepSeek API key`n`nGet your key from: https://platform.deepseek.com/api_keys", "AI-Tools-AHK : Setup - DeepSeek", "W500 H150").value
+        if (api_key == "") {
+            MsgBox("To use this script, you need to enter an API key. Please restart the script and try again.")
+            ExitApp
+        }
+        defaultMode := "mode_deepseek_flash"
+        apiKeyField := "default_api_key_deepseek"
     } else {
         ; Google Gemini selected
         api_key := InputBox("Enter your Google Gemini API key`n`nGet your key from: https://aistudio.google.com/app/apikey", "AI-Tools-AHK : Setup - Google Gemini", "W500 H150").value
