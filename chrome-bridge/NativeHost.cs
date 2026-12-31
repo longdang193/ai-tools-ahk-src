@@ -95,11 +95,12 @@ internal static class NativeHost {
                     if (left<=0 || !read.AsyncWaitHandle.WaitOne(left)) return Reply("timeout");
                     int n=pipe.EndRead(read);
                     if (n==0) break;
-                    if (buffer.Length+n>65536) return Reply("invalid_response");
+                    if (buffer.Length+n>65536) return Reply("response_too_large");
                     buffer.Write(chunk,0,n);
                 }
                 var answer=serializer.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(buffer.ToArray()));
-                return serializer.Serialize(answer);
+                string encoded=serializer.Serialize(answer);
+                return Encoding.UTF8.GetByteCount(encoded)>65536 ? Reply("response_too_large") : encoded;
             }
         }
     }

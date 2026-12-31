@@ -110,15 +110,33 @@ Jxon_Load(&src, args*) {
 				, val := StrReplace(val, "\r", "`r")
 				, val := StrReplace(val, "\t", "`t")
 
-				i := 0
-				while i := InStr(val, "\",, i+1) {
-					if (SubStr(val, i+1, 1) != "u") ? (pos -= StrLen(SubStr(val, i)), next := "\") : 0
-						continue 2
+				cursor := 1, decoded := ""
+				while i := InStr(val, "\",, cursor) {
+					if SubStr(val, i+1, 1) != "u"
+						throw Error("Invalid JSON escape")
 
-					xxxx := Abs("0x" . SubStr(val, i+2, 4)) ; \uXXXX - JSON unicode escape sequence
-					if (xxxx < 0x100)
-						val := SubStr(val, 1, i-1) . Chr(xxxx) . SubStr(val, i+6)
+					hex := SubStr(val, i+2, 4)
+					if !RegExMatch(hex, "i)^[0-9a-f]{4}$")
+						throw Error("Invalid JSON Unicode escape")
+					code := Integer("0x" hex), consumed := 6
+					; A supplementary character is one escaped UTF-16 surrogate pair.
+					if (code >= 0xD800 && code <= 0xDBFF) {
+						lowHex := SubStr(val, i+8, 4)
+						if SubStr(val, i+6, 2) != "\u" || !RegExMatch(lowHex, "i)^[0-9a-f]{4}$")
+							throw Error("Invalid JSON surrogate pair")
+						low := Integer("0x" lowHex)
+						if (low < 0xDC00 || low > 0xDFFF)
+							throw Error("Invalid JSON surrogate pair")
+						code := 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00
+						consumed := 12
+					} else if (code = 0 || (code >= 0xDC00 && code <= 0xDFFF)) {
+						; AHK strings cannot faithfully store a NUL or a lone surrogate.
+						throw Error("Unsupported JSON Unicode character")
+					}
+					decoded .= SubStr(val, cursor, i-cursor) . Chr(code)
+					cursor := i+consumed
 				}
+				val := decoded . SubStr(val, cursor)
 				
 				if is_key {
 					key := val, next := ":"
@@ -223,6 +241,8 @@ Jxon_Dump(obj, indent:="", lvl:=1) {
         obj := StrReplace(obj,"/","\/")
         obj := StrReplace(obj,'"','\"')
         
+        while RegExMatch(obj, "[\x01-\x1F]", &control)
+            obj := SubStr(obj, 1, control.Pos-1) . Format("\u{:04X}", Ord(control[0])) . SubStr(obj, control.Pos+1)
         return '"' obj '"'
     }
 }

@@ -60,13 +60,13 @@ GetBodyParams(mode, promptName) {
 }
 
 ;# Build request body for API call
-GetBody(mode, promptName, prompt, input, promptEnd) {
+GetBody(mode, promptName, prompt, input, promptEnd, modelOverride := unset) {
     body := Map()
 
     ; Get all parameters efficiently in one call
     params := GetBodyParams(mode, promptName)
 
-    model := params["model"]
+    model := IsSet(modelOverride) ? modelOverride : params["model"]
     max_tokens := params["max_tokens"]
     temperature := params["temperature"]
     frequency_penalty := ValidateProviderNumber(params["frequency_penalty"], "frequency_penalty", -2, 2, "")
@@ -110,11 +110,11 @@ GetBody(mode, promptName, prompt, input, promptEnd) {
 }
 
 ;# Build request body for Gemini API call
-GetBodyGemini(mode, promptName, prompt, input, promptEnd) {
+GetBodyGemini(mode, promptName, prompt, input, promptEnd, modelOverride := unset) {
     body := Map()
     params := GetBodyParams(mode, promptName)
 
-    model := params["model"]
+    model := IsSet(modelOverride) ? modelOverride : params["model"]
     max_tokens := params["max_tokens"]
     temperature := params["temperature"]
     top_p := params["top_p"]

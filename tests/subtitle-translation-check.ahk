@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #Warn All, Off
 #Include ..\lib\_jxon.ahk
 #Include ..\lib\_Cursor.ahk
@@ -8,6 +8,7 @@
 #Include ..\lib\Selection.ahk
 #Include ..\lib\UI.ahk
 #Include ..\lib\API.ahk
+#Include ..\lib\VocabularyCore.ahk
 #Include ..\lib\SubtitleTranslation.ahk
 
 Check(ok, message) {
@@ -47,5 +48,94 @@ for wrong in [Jxon_Dump(["ok", 1]), Jxon_Dump(["ok", ""]), Jxon_Dump(Map("text",
     openai["choices"][1]["message"]["content"] := wrong
     Reject(openai, "openai", 2)
 }
+
+; Native and provider boundaries must preserve strings exactly; JSON in the
+; model's text may itself contain escaped Unicode, including surrogate pairs.
+escaped := '["\u4F60\u597D","\u0111\u1EB9p","\uD83D\uDE00","true","false","\\u4F60","a\u0001b"]'
+expected := ["你好", "đẹp", "😀", "true", "false", "\u4F60", "a" Chr(1) "b"]
+openai := Map("choices", [Map("message", Map("content", escaped), "finish_reason", "stop")])
+gemini := Map("candidates", [Map("content", Map("parts", [Map("text", escaped)]), "finishReason", "STOP")])
+for fixture in [[openai, "openai"], [gemini, "gemini"]] {
+    result := VocabChromeTranslationParse(VocabJson(fixture[1]), fixture[2], expected.Length)
+    reply := VocabChromeTranslationReplyJson(Map("status", "ok", "texts", result))
+    roundtrip := Jxon_Load(&reply)["texts"]
+    for i, value in expected
+        Check(Type(roundtrip[i]) = "String" && StrCompare(roundtrip[i], value, true) = 0, "Unicode/string round trip " fixture[2] " item " i)
+}
+Check(InStr(reply, '"true","false"') > 0, "literal translations serialized as booleans")
+; Escapes can also appear directly in the outer provider envelope.
+outer := '{"choices":[{"message":{"content":"[\"\u4F60\u597D\",\"\u1EB9\",\"\uD83D\uDE00\"]"}}]}'
+result := VocabChromeTranslationParse(outer, "openai", 3)
+Check(result[1] = "你好" && result[2] = "ẹ" && result[3] = "😀", "outer Unicode escapes corrupted")
+for malformed in ['["\uD83D"]','["\uDE00"]','["\uD83D\u0041"]','["\u0000"]','["\uZZZZ"]'] {
+    openai["choices"][1]["message"]["content"] := malformed
+    Reject(openai, "openai", 1)
+}
+
+; Actual provider settings lookup with no live config and no HTTP dispatch.
+SETTINGS_FILE := A_Temp "\subtitle-model-check-" DllCall("GetCurrentProcessId", "UInt") ".ini"
+DEFAULT_MAX_TOKENS := 1000, DEFAULT_TEMPERATURE := 0.7, DEFAULT_TOP_P := 1.0
+_settingsCache := Map(
+    "settings.default_mode", "fixture", "fixture.endpoint", "http://127.0.0.1:1234/v1/chat/completions",
+    "fixture.api_key", "mock-key", "fixture.model", "expensive-default", "fixture.max_tokens", "1800",
+    "vocabulary_capture.model", "cheaper-override", "vocabulary_capture.prompt_system", "MINING SYSTEM",
+    "subtitle_translation.model", "ignored-translation-model", "subtitle_translation.prompt_system", "TRANSLATION SYSTEM")
+p["texts"] := ["true","false","你好"]
+prepared := VocabChromeTranslationPrepare(p)
+body := prepared["body"]
+Check(body["model"] = "cheaper-override" && body["max_tokens"] = 1800, "OpenAI effective model/budget mismatch")
+Check(body["messages"][1]["content"] = "TRANSLATION SYSTEM" && !InStr(body["messages"][2]["content"], "MINING SYSTEM"), "mining prompt leaked")
+Check(InStr(body["messages"][2]["content"], '["true","false","你好"]'), "source strings corrupted")
+_settingsCache["fixture.endpoint"] := "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["endpoint"] = "https://generativelanguage.googleapis.com/v1beta/models/cheaper-override:generateContent", "Gemini effective model mismatch")
+Check(InStr(prepared["body"]["contents"][1]["parts"][1]["text"], "TRANSLATION SYSTEM") && !InStr(prepared["body"]["contents"][1]["parts"][1]["text"], "MINING SYSTEM"), "Gemini mining prompt leaked")
+_settingsCache.Delete("vocabulary_capture.model")
+prepared := VocabChromeTranslationPrepare(p)
+Check(InStr(prepared["endpoint"], "/expensive-default:"), "missing model override did not fall back")
+_settingsCache.Clear()
+
+; Provider raw byte cap is separate from the UTF-8 encoded pipe cap.
+zh := ""
+Loop 3000
+    zh .= "中"
+rows := []
+Loop 8
+    rows.Push(zh)
+reply := VocabChromeTranslationReplyJson(Map("status", "ok", "texts", rows))
+Check(reply = '{"status":"response_too_large"}', "oversized encoded reply not explicitly rejected")
+rows.Pop()
+reply := VocabChromeTranslationReplyJson(Map("status", "ok", "texts", rows))
+Check(Jxon_Load(&reply)["status"] = "ok" && StrPut(reply, "UTF-8")-1 <= SUBTITLE_PIPE_MAX_BYTES, "valid reply below byte cap rejected")
+large := ""
+Loop SUBTITLE_PROVIDER_MAX_BYTES//3+1
+    large .= "中"
+try {
+    VocabChromeTranslationParse(large, "openai", 1)
+    throw Error("Oversized raw response accepted")
+} catch as err {
+    Check(err is ValueError && err.Extra = "response_too_large", "raw response parsed before size check")
+}
+
+
+; Completed/cancelled requests release their callback cycle and HTTP handle.
+class FixtureSubtitleRequest {
+    readyState := 4
+    aborted := false
+    abort() {
+        this.aborted := true
+    }
+}
+for state in [4, 3] {
+    fake := FixtureSubtitleRequest()
+    fake.readyState := state
+    active := Map("payload", p, "req", fake, "timer", "")
+    active["timer"] := VocabChromeTranslationPoll.Bind(active)
+    _subtitleTranslation := active
+    VocabChromeTranslationFinish(active, state = 4 ? "ok" : "cancelled")
+    Check(!IsObject(active["timer"]) && !IsObject(active["req"]) && !IsObject(_subtitleTranslation), "completed request retains resource cycle")
+    Check(fake.aborted = (state != 4), "abort ownership mismatch")
+}
+
 FileAppend("PASS online subtitle validation and OpenAI/Gemini provider parsing" Chr(10), "*")
 ExitApp(0)
