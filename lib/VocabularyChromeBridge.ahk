@@ -1,7 +1,8 @@
 global _vocabChromeBridge := ""
 global _vocabChromeManaging := false
+global _vocabChromeTranslator := "", _vocabChromeTranslationCancel := ""
 
-; Local one-shot bridge, no network listener, clipboard or AI actions.
+; Local one-shot bridge, no network listener or clipboard. Online translation is separate.
 VocabRegisterChromeBridge() {
     global _vocabChromeBridge
     if IsObject(_vocabChromeBridge)
@@ -25,16 +26,26 @@ VocabChromePayload(payload) {
 }
 
 VocabChromeCopyData(wParam, lParam, msg, hwnd) {
-    global _vocabChromeBridge, _vocabChromeManaging, _vocabModal, _vocabBusy
+    global _vocabChromeBridge, _vocabChromeManaging, _vocabModal, _vocabBusy, _vocabChromeTranslator
     if !IsObject(_vocabChromeBridge) || hwnd != _vocabChromeBridge.Hwnd
         return
     Critical("On")
-    if !lParam || NumGet(lParam, 0, "UPtr") != 0x56434D31
+    if !lParam
+        return 0
+    tag := NumGet(lParam, 0, "UPtr")
+    if tag != 0x56434D31 && tag != 0x56434D32
         return 0
     size := NumGet(lParam, A_PtrSize, "UInt")
     ptr := NumGet(lParam, 2*A_PtrSize, "Ptr")
     if !ptr || size < 4 || size > 65536 || Mod(size, 2) || NumGet(ptr, size-2, "UShort") != 0
         return 0
+    if tag = 0x56434D32 {
+        try {
+            json := StrGet(ptr, size//2-1, "UTF-16")
+            return IsObject(_vocabChromeTranslator) ? _vocabChromeTranslator.Call(Jxon_Load(&json)) : 0
+        } catch
+            return 0
+    }
     if _vocabChromeManaging || _vocabBusy || IsRequestOrCaptureBusy() || IsObject(_vocabModal)
         return 2
     try {
@@ -183,7 +194,7 @@ VocabChromeEnable(ctx := "") {
 }
 
 VocabChromeDisable(ctx := "") {
-    global _vocabChromeBridge, _vocabChromeManaging
+    global _vocabChromeBridge, _vocabChromeManaging, _vocabChromeTranslationCancel
     if _vocabChromeManaging
         throw Error("Chrome integration is already being updated.")
     _vocabChromeManaging := true
@@ -192,6 +203,8 @@ VocabChromeDisable(ctx := "") {
             ctx := VocabChromeContext()
         if VocabChromeRegistered(ctx)
             RegDeleteKey(ctx["key"])
+        if IsObject(_vocabChromeTranslationCancel)
+            _vocabChromeTranslationCancel.Call()
         if IsObject(_vocabChromeBridge) {
             OnMessage(0x4A, VocabChromeCopyData, 0)
             _vocabChromeBridge.Destroy()
