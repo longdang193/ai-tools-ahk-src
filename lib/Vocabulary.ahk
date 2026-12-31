@@ -143,6 +143,9 @@ VocabOpenCapture(source, ask, newCapture, activate) {
         _vocabWindow := VocabBuildWindow()
     w := _vocabWindow
     VocabCancelPendingAuto(w)
+    VocabCancelCorrectionContinuation(w)
+    w["captureRevision"]++
+    w["preparedSource"] := ""
     VocabEndCellEdit(w, false)
     if w["ask"] != ask
         w["drafts"][w["ask"] ? "ask" : "mine"] := w["source"].Value
@@ -154,6 +157,8 @@ VocabOpenCapture(source, ask, newCapture, activate) {
     w["enrich"].Visible := !ask
     w["source"].Value := source.Get("sentence", w["drafts"].Get(ask ? "ask" : "mine", ""))
     w["resultSource"] := ""
+    w["resultEffective"] := ""
+    w["correctedButton"].Visible := false
     w["selected"] := source.Get("selected", "")
     w["verified"] := source.Get("verified", false)
     w["request"].Value := !ask && source.Get("prefill", false) ? w["selected"] : ""
@@ -231,6 +236,7 @@ VocabRunAutoGenerate() {
 
 VocabHideWindow(w) {
     VocabCancelPendingAuto(w)
+    VocabCancelCorrectionContinuation(w)
     VocabEndCellEdit(w, true)
     w["gui"].Hide()
     return 1
@@ -256,7 +262,8 @@ VocabBuildWindow() {
     modeButton := g.AddButton("x340 y16 w158 h32", "Ask && Mine")
     settings := g.AddButton("x506 y16 w88 h32", "Settings")
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
-    sourceLabel := g.AddText("x18 y76 w650", "Original text")
+    sourceLabel := g.AddText("x18 y76 w490", "Original text")
+    correctedButton := g.AddButton("x532 y71 w160 h24 Hidden", "View corrected text")
     source := g.AddEdit("x18 y98 w674 h95 WantTab Wrap", "")
     generate := g.AddButton("x18 y202 w132 h33 Default", "Generate")
     regenerate := g.AddButton("x158 y202 w116 h33", "Regenerate")
@@ -288,10 +295,11 @@ VocabBuildWindow() {
         "cellEditor", cellEditor, "cellEdit", "", "rowEdits", Map(),
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
-        "ask", false, "resultSource", "", "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
+        "ask", false, "resultSource", "", "resultEffective", "", "captureRevision", 0, "preparedSource", "", "correctionNext", "", "correctedButton", correctedButton, "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
         "layout", Map("width", 710, "height", 730, "weights", [0.45, 0.20, 0.35], "positions", Map(), "columnWidth", 0, "shown", false, "drag", ""))
     modeButton.OnEvent("Click", VocabSwitchMode)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
+    correctedButton.OnEvent("Click", VocabViewCorrected)
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
@@ -389,7 +397,8 @@ VocabApplyLayout(w, width, height, panes := unset) {
     VocabMove(w, "modeButton", modeX, 16, 158, 32)
     VocabMove(w, "settingsButton", settingsX, 16, 88, 32)
     VocabMove(w, "exportButton", exportX, 16, 92, 32)
-    VocabMove(w, "sourceLabel", margin, 76, contentW, 20)
+    VocabMove(w, "sourceLabel", margin, 76, contentW - 168, 20)
+    VocabMove(w, "correctedButton", width - margin - 160, 70, 160, 25)
     VocabMove(w, "source", margin, 98, contentW, 80)
     VocabMove(w, "generate", margin, 187, 132, 33)
     VocabMove(w, "regenerate", 158, 187, 116, 33)
@@ -553,9 +562,14 @@ VocabInvalidateSource() {
         return
     w := _vocabWindow
     VocabCancelPendingAuto(w)
+    w["captureRevision"]++
+    w["preparedSource"] := ""
+    VocabCancelCorrectionContinuation(w)
     if w["rows"].Length && !VocabRowsCurrent(w) {
         VocabEndCellEdit(w, false)
         w["rows"] := []
+        w["resultEffective"] := ""
+        w["correctedButton"].Visible := false
         w["exampleVariants"] := Map()
         w["rowEdits"] := Map()
         w["verified"] := false
@@ -893,7 +907,8 @@ VocabShowDetails() {
     variant := w["exampleVariants"].Get(original, "")
     entry := VocabEffectiveEntry(w, entryIndex)
     generated := IsObject(variant) && variant["useNew"]
-    w["exampleLabel"].Text := (generated ? "New example (generated)" : "Original example")
+    corrected := !w["ask"] && StrCompare(w["resultSource"], w["resultEffective"], true) != 0
+    w["exampleLabel"].Text := (generated ? "New example (generated)" : (corrected ? "Corrected source example" : "Original example"))
         . (indices.Length > 1 ? " (" indices.Length " selected)" : "")
     if IsObject(variant) && indices.Length = 1 {
         w["toggleExample"].Enabled := !busy
@@ -962,22 +977,188 @@ VocabGenerate(manual, forceRefresh := false) {
         w["status"].Text := "Type a word or phrase to enrich in this text."
         return
     }
-    ; A captured anchor is only valid if it remains in the reviewed source.
-    selected := !ask && w["selected"] != "" && InStr(source, w["selected"], true) ? w["selected"] : ""
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
-    key := VocabCacheKey(source, selected, requested, state["target"], state["translation"], mode, GetConfigGeneration(), ask)
-    ; Regenerate deliberately bypasses a warm cache; leave its prior result intact
-    ; until a new response is successfully validated and accepted.
-    rejected := 0
-    cached := forceRefresh ? "" : VocabCacheGet(_vocabCache, key, &rejected)
-    if IsObject(cached) {
-        VocabAcceptRows(w, cached, manual, source, true, ask, rejected)
+    job := Map("original", source, "requested", requested, "selected", w["selected"], "manual", manual, "force", forceRefresh,
+        "ask", ask, "mode", mode, "target", state["target"], "translation", state["translation"], "config", GetConfigGeneration(), "revision", w["captureRevision"])
+    if !ask && VocabAutoCorrectEnabled(state) {
+        key := VocabJson([source, job["target"], job["translation"], mode, job["config"]])
+        job["correctionKey"] := key
+        prepared := w["preparedSource"]
+        if !IsObject(prepared) || StrCompare(prepared["key"], key, true) != 0 {
+            VocabStartRequest(w, mode, VocabCorrectionPrompt(source, job["target"]), source, "Checking sentence for typos...",
+                VocabCorrectionResult.Bind(w, job))
+            return
+        }
+        if prepared["review"] {
+            VocabQueueCorrectionContinuation(w, job)
+            VocabCheckGeneration()
+            return
+        }
+        VocabMinePrepared(w, job, prepared["corrected"])
         return
     }
-    prompt := ask ? VocabAskPrompt(source, state["target"], state["translation"]) : VocabPrompt(source, state["target"], state["translation"], requested, selected)
-    status := ask ? (forceRefresh ? "Regenerating expressions..." : "Generating expressions...")
-        : (forceRefresh ? "Regenerating vocabulary..." : "Generating vocabulary...")
-    VocabStartRequest(w, mode, prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask))
+    VocabMinePrepared(w, job, source)
+}
+
+VocabJobCurrent(w, job) {
+    return w["captureRevision"] = job["revision"] && w["ask"] = job["ask"]
+        && StrCompare(Trim(w["source"].Value), job["original"], true) = 0
+        && GetConfigGeneration() = job["config"]
+}
+
+VocabCorrectionResult(w, job, text, truncated) {
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    try {
+        if !VocabJobCurrent(w, job) || !DllCall("IsWindowVisible", "ptr", w["gui"].Hwnd, "int") {
+            w["status"].Text := "Input or settings changed. Generate again."
+            return
+        }
+        if truncated
+            throw Error("Provider output was truncated. Increase the mining token limit.")
+        prepared := VocabParseCorrection(text, job["original"], job["target"])
+        prepared["key"] := job["correctionKey"]
+        ; Preserve a successful proofreading result independently of mining.
+        ; Even a provider error during the second phase cannot discard it.
+        w["preparedSource"] := prepared
+        VocabQueueCorrectionContinuation(w, job)
+    } catch as e
+        w["status"].Text := "No usable correction: " e.Message
+    finally VocabShowDetails()
+}
+
+VocabQueueCorrectionContinuation(w, job) {
+    global _vocabBusy
+    ; The API calls its result handler before FinalizeRequest. Claim the gap
+    ; between stages so no hotkey or Chrome capture can replace this job.
+    w["correctionNext"] := job
+    _vocabBusy := true
+    w["pending"] := true
+    w["cancel"].Enabled := true
+    w["status"].Text := "Sentence checked. Preparing vocabulary..."
+    SetTimer(VocabCheckGeneration, 150)
+}
+
+VocabCancelCorrectionContinuation(w) {
+    global _vocabBusy
+    if !IsObject(w.Get("correctionNext", ""))
+        return false
+    w["correctionNext"] := ""
+    _vocabBusy := false
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    return true
+}
+
+VocabContinueCorrection(w, job) {
+    global _vocabBusy
+    prepared := w["preparedSource"]
+    if !VocabJobCurrent(w, job) || !DllCall("IsWindowVisible", "ptr", w["gui"].Hwnd, "int")
+        || !VocabAutoCorrectEnabled(VocabEnsureState()) || !IsObject(prepared)
+        || StrCompare(prepared["key"], job["correctionKey"], true) != 0 {
+        VocabCancelCorrectionContinuation(w)
+        w["status"].Text := "Input or settings changed. Generate again."
+        VocabShowDetails()
+        return
+    }
+    if prepared["review"] {
+        try VocabReviewCorrection(w, job, prepared)
+        catch as e {
+            VocabCancelCorrectionContinuation(w)
+            w["status"].Text := "Unable to open review: " e.Message
+            VocabShowDetails()
+        }
+        return
+    }
+    ; Keep the inter-stage admission guard until mining has claimed the request
+    ; (or a cached result has been applied).
+    w["correctionNext"] := ""
+    try VocabMinePrepared(w, job, prepared["corrected"])
+    finally {
+        _vocabBusy := false
+        VocabShowDetails()
+    }
+}
+
+VocabReviewCorrection(w, job, prepared) {
+    global _vocabModal
+    g := Gui("+Owner" w["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture - Review sentence correction")
+    g.SetFont("s10", "Segoe UI")
+    g.AddText("w490", "Review the proposed correction. It may change meaning, facts, or sentence boundaries.")
+    g.AddText("xm", "Original text")
+    g.AddEdit("xm w490 h105 ReadOnly Wrap VScroll", job["original"])
+    g.AddText("xm", "Proposed correction")
+    g.AddEdit("xm w490 h105 ReadOnly Wrap VScroll", prepared["corrected"])
+    accept := g.AddButton("xm w153", "Use corrected text")
+    original := g.AddButton("x+8 w153", "Use original text")
+    cancel := g.AddButton("x+8 w100 Default", "Cancel")
+    accept.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w, g, job, "corrected"))
+    original.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w, g, job, "original"))
+    cancel.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w, g, job, "cancel"))
+    g.OnEvent("Close", (*) => VocabCorrectionReviewChoice(w, g, job, "cancel"))
+    g.OnEvent("Escape", (*) => VocabCorrectionReviewChoice(w, g, job, "cancel"))
+    _vocabModal := g
+    w["gui"].Opt("+Disabled")
+    w["status"].Text := "Review the proposed correction before enrichment."
+    try g.Show()
+    catch as e {
+        VocabCloseModal(g)
+        throw e
+    }
+}
+
+VocabCorrectionReviewChoice(w, g, job, choice) {
+    VocabCloseModal(g)
+    if choice = "cancel" || !VocabJobCurrent(w, job) {
+        VocabCancelCorrectionContinuation(w)
+        w["status"].Text := "Correction review cancelled. Previous results kept."
+        VocabShowDetails()
+        return
+    }
+    prepared := w["preparedSource"]
+    if choice = "original"
+        prepared["corrected"] := job["original"]
+    prepared["review"] := false
+    VocabContinueCorrection(w, job)
+}
+
+VocabViewCorrected(*) {
+    global _vocabWindow, _vocabModal
+    w := _vocabWindow
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal) || !VocabRowsCurrent(w)
+        || StrCompare(w["resultEffective"], w["resultSource"], true) = 0
+        return
+    g := Gui("+Owner" w["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture - Corrected study text")
+    g.SetFont("s10", "Segoe UI")
+    g.AddText("w490", "These are the corrected words used for mining. The original capture has not changed.")
+    g.AddEdit("xm w490 h200 ReadOnly Wrap VScroll", w["resultEffective"])
+    close := g.AddButton("xm w100 Default", "Close")
+    close.OnEvent("Click", (*) => VocabCloseModal(g))
+    g.OnEvent("Close", (*) => VocabCloseModal(g))
+    g.OnEvent("Escape", (*) => VocabCloseModal(g))
+    _vocabModal := g
+    w["gui"].Opt("+Disabled")
+    g.Show()
+}
+
+VocabMinePrepared(w, job, effective) {
+    global _vocabCache
+    source := job["original"], ask := job["ask"], manual := job["manual"], requested := job["requested"]
+    ; Do not send an anchor that is no longer present in the corrected source.
+    selected := !ask && job["selected"] != "" && InStr(effective, job["selected"], true) ? job["selected"] : ""
+    key := VocabCacheKey(effective, selected, requested, job["target"], job["translation"], job["mode"], job["config"], ask)
+    rejected := 0
+    cached := job["force"] ? "" : VocabCacheGet(_vocabCache, key, &rejected)
+    if IsObject(cached) {
+        w["pending"] := false
+        w["cancel"].Enabled := false
+        VocabAcceptRows(w, cached, manual, source, true, ask, rejected, effective)
+        return
+    }
+    prompt := ask ? VocabAskPrompt(effective, job["target"], job["translation"]) : VocabPrompt(effective, job["target"], job["translation"], requested, selected)
+    status := ask ? (job["force"] ? "Regenerating expressions..." : "Generating expressions...")
+        : (job["force"] ? "Regenerating vocabulary..." : "Generating vocabulary...")
+    VocabStartRequest(w, job["mode"], prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask, effective, job["revision"]))
 }
 
 VocabGenerateExample(*) {
@@ -997,7 +1178,7 @@ VocabGenerateExample(*) {
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
     lexical := original.Clone()
     lexical["meaning"] := VocabEffectiveEntry(w, selected[1])["meaning"]
-    prompt := VocabNewExamplePrompt(lexical, source, state["target"], state["translation"], previous)
+    prompt := VocabNewExamplePrompt(lexical, w["resultEffective"], state["target"], state["translation"], previous)
     VocabStartRequest(w, mode, prompt, source, "Generating new example...", VocabNewExampleResult.Bind(w, original, source, w["ask"], previous, lexical))
 }
 
@@ -1064,6 +1245,10 @@ VocabCheckGeneration() {
     if _running
         return
     SetTimer(VocabCheckGeneration, 0)
+    if IsObject(_vocabWindow) && IsObject(_vocabWindow.Get("correctionNext", "")) {
+        VocabContinueCorrection(_vocabWindow, _vocabWindow["correctionNext"])
+        return
+    }
     if IsObject(_vocabWindow) && _vocabWindow.Get("pending", false) {
         _vocabWindow["pending"] := false
         _vocabWindow["cancel"].Enabled := false
@@ -1072,24 +1257,27 @@ VocabCheckGeneration() {
     }
 }
 
-VocabResult(w, source, requested, key, manual, ask, text, truncated) {
+VocabResult(w, source, requested, key, manual, ask, effective, revision, text, truncated) {
     global _vocabCache
     w["pending"] := false
     w["cancel"].Enabled := false
     try {
         if truncated
             throw Error("Provider output was truncated. Increase the mining token limit.")
-        entries := VocabParseReply(text, source, ask, &rejected)
+        entries := VocabParseReply(text, effective, ask, &rejected)
         if manual
             entries := VocabClosestEntries(entries, requested)
         VocabCachePut(_vocabCache, key, entries, rejected)
-        VocabAcceptRows(w, entries, manual, source, false, ask, rejected)
+        if w["captureRevision"] = revision
+            VocabAcceptRows(w, entries, manual, source, false, ask, rejected, effective)
     } catch as e {
         w["status"].Text := "No usable response: " e.Message
     } finally VocabShowDetails()
 }
 
-VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejected := 0) {
+VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejected := 0, effective := unset) {
+    if !IsSet(effective)
+        effective := source
     if w["ask"] != ask || StrCompare(Trim(w["source"].Value), source, true) != 0 {
         w["status"].Text := "Input changed; result cached. Generate for the current text."
         return
@@ -1099,7 +1287,7 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejec
         merged := []
         for _, entry in entries
             merged.Push(entry)
-        for _, old in (VocabRowsCurrent(w) ? w["rows"] : []) {
+        for _, old in (VocabRowsCurrent(w) && StrCompare(w["resultEffective"], effective, true) = 0 ? w["rows"] : []) {
             exists := false
             oldExpression := VocabEntryWithEdits(w, old, old)["expression"]
             for _, entry in entries {
@@ -1125,8 +1313,13 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejec
             retainedEdits[entry] := w["rowEdits"][entry]
     w["rowEdits"] := retainedEdits
     w["resultSource"] := source
+    w["resultEffective"] := effective
+    corrected := !ask && StrCompare(source, effective, true) != 0
+    w["correctedButton"].Visible := corrected
     detail := rejected ? rejected " invalid entr" (rejected = 1 ? "y" : "ies") " skipped; regenerate for more." : "Double-click a word or meaning to edit."
     w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "") " · " detail
+    if corrected
+        w["status"].Text := "Corrected source - " w["status"].Text
     VocabRenderRows()
 }
 
@@ -1136,7 +1329,7 @@ VocabEscape(g) {
         VocabEndCellEdit(_vocabWindow, false, true)
         return
     }
-    if CanCancelActiveRequest() && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
+    if IsObject(_vocabWindow.Get("correctionNext", "")) || (CanCancelActiveRequest() && _activeRequestContext.Get("promptName", "") = "vocabulary_capture")
         VocabCancel()
     else
         VocabHideWindow(_vocabWindow)
@@ -1150,7 +1343,12 @@ VocabRequestCancelled(w) {
 }
 
 VocabCancel() {
-    global _activeRequestContext
+    global _activeRequestContext, _vocabWindow
+    if IsObject(_vocabWindow) && VocabCancelCorrectionContinuation(_vocabWindow) {
+        _vocabWindow["status"].Text := "Request cancelled. Previous results kept."
+        VocabShowDetails()
+        return
+    }
     if IsObject(_activeRequestContext) && _activeRequestContext.Get("promptName", "") = "vocabulary_capture"
         CancelActiveRequest()
 }
@@ -1248,6 +1446,12 @@ VocabAddAutoGenerateOption(g, state) {
     return option
 }
 
+VocabAddAutoCorrectOption(g, state) {
+    option := g.AddCheckBox("xm w480 Checked" (VocabAutoCorrectEnabled(state) ? 1 : 0), "Auto-fix sentence typos before enrichment")
+    g.AddText("xm w480", "Uses the same AI provider. Original text stays unchanged; ambiguous corrections require review.")
+    return option
+}
+
 VocabSettings(*) {
     global _vocabWindow, _vocabBusy, _vocabModal
     if IsRequestOrCaptureBusy() || _vocabBusy || IsObject(_vocabModal)
@@ -1264,6 +1468,7 @@ VocabSettings(*) {
     translation := g.AddEdit("xm w480", state["translation"])
     g.AddText("xm w480", "AI provider: " GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode")) " (shared AI Tools settings)")
     autoGenerate := VocabAddAutoGenerateOption(g, state)
+    autoCorrect := VocabAddAutoCorrectOption(g, state)
     ; Managed in the existing settings; action applies immediately and does
     ; not modify the language, provider settings, deck or export queue.
     VocabChromeSettingsControls(g)
@@ -1280,7 +1485,7 @@ VocabSettings(*) {
     refresh := g.AddButton("xm w135", "Refresh from Anki")
     save := g.AddButton("x+8 w120 Default", "Save")
     close := g.AddButton("x+8 w100", "Cancel")
-    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
+    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
     refresh.OnEvent("Click", (*) => VocabLoadDestinations(data, state))
     model.OnEvent("Change", (*) => VocabLoadModelFields(data, state))
     save.OnEvent("Click", (*) => VocabSaveSettings(data, state))
@@ -1348,6 +1553,7 @@ VocabSaveSettings(data, state) {
         updated := state.Clone()
         updated["target"] := target, updated["translation"] := translation
         updated["autoGenerate"] := data["autoGenerate"].Value = 1
+        updated["autoCorrectSource"] := data["autoCorrectSource"].Value = 1
         if data["loaded"] && (data["deck"].Text != "" || data["model"].Text != "") {
             fields := []
             for _, control in data["fields"]
@@ -1360,7 +1566,12 @@ VocabSaveSettings(data, state) {
         VocabSaveState(updated)
         _vocabState := updated
         _vocabWindow["language"].Text := target "  →  " translation
-        if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0 {
+        if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0
+            || (!_vocabWindow["ask"] && VocabAutoCorrectEnabled(updated) != VocabAutoCorrectEnabled(state)) {
+            _vocabWindow["captureRevision"]++
+            _vocabWindow["preparedSource"] := ""
+            _vocabWindow["resultEffective"] := ""
+            _vocabWindow["correctedButton"].Visible := false
             _vocabWindow["rows"] := []
             _vocabWindow["exampleVariants"] := Map()
             _vocabWindow["rowEdits"] := Map()

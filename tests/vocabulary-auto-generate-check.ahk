@@ -267,7 +267,7 @@ SavePreference(enabled) {
     Check("checkbox reflects saved value", option.Value, VocabAutoGenerateEnabled(state))
     option.Value := enabled
     data := Map("gui", g, "target", target, "translation", translation,
-        "autoGenerate", option, "notice", g.AddText("xm w480", ""), "loaded", false)
+        "autoGenerate", option, "autoCorrectSource", VocabAddAutoCorrectOption(g, state), "notice", g.AddText("xm w480", ""), "loaded", false)
     _vocabModal := g
     _vocabWindow["gui"].Opt("+Disabled")
     VocabSaveSettings(data, state)
