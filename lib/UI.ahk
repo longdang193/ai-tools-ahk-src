@@ -658,6 +658,7 @@ InitTrayMenu() {
     tray.add
     tray.add "Open settings", OpenSettings
     tray.add "Reload settings", ReloadSettings
+    tray.add "Chrome subtitle mining...", VocabChromeSettingsDialog
     tray.add "Cancel active request", CancelActiveRequest
     tray.add
     tray.add "Github readme", OpenGithub

@@ -11,6 +11,7 @@
 #Include ..\lib\VocabularySelection.ahk
 #Include ..\lib\VocabularyCore.ahk
 #Include ..\lib\Vocabulary.ahk
+#Include ..\lib\VocabularyChromeBridge.ahk
 
 ; Synthetic bounded queue and native preview. No settings, network or Anki.
 ; Manual timing fixture: compare medians with the previous revision on the

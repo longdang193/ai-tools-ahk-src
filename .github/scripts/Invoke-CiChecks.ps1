@@ -172,6 +172,7 @@ function Run-DeterministicTest {
 }
 
 Run-DeterministicTest -Label "tests/vocabulary-capture-check.ahk" -ScriptPath (Join-Path $testsDir "vocabulary-capture-check.ahk")
+Run-DeterministicTest -Label "tests/vocabulary-chrome-bridge-check.ahk" -ScriptPath (Join-Path $testsDir "vocabulary-chrome-bridge-check.ahk")
 Run-DeterministicTest -Label "tests/vocabulary-capture-roundtrip-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-capture-roundtrip-check.ahk")
 Run-DeterministicTest -Label "tests/runtime-checks.ahk" -ScriptPath (Join-Path $testsDir "runtime-checks.ahk")
 Run-DeterministicTest -Label "tests/markdown-output-safety-check.ahk" -ScriptPath (Join-Path $testsDir "markdown-output-safety-check.ahk")

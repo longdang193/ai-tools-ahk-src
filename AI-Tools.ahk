@@ -20,6 +20,7 @@
 #Include "lib/VocabularySelection.ahk"
 #Include "lib/VocabularyCore.ahk"
 #Include "lib/Vocabulary.ahk"
+#Include "lib/VocabularyChromeBridge.ahk"
 
 Persistent
 SendMode "Input"
@@ -178,6 +179,7 @@ InitTrayMenu()
 
 ;# Setup hotkeys
 ApplyInitialHotkeys()
+SetTimer(VocabChromeStartup, -1)
 
 HandleApplicationExit(exitReason, exitCode) {
     SetTimer(CheckSettings, 0)

@@ -120,7 +120,7 @@ VocabEnsureState() {
     return _vocabState
 }
 
-VocabShow(source, ask := false, autoGenerate := true) {
+VocabShow(source, ask := false, autoGenerate := true, activate := true) {
     global _vocabWindow
     state := VocabEnsureState()
     if !IsObject(_vocabWindow)
@@ -139,7 +139,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
     w["resultSource"] := ""
     w["selected"] := source.Get("selected", "")
     w["verified"] := source.Get("verified", false)
-    w["request"].Value := ""
+    w["request"].Value := !ask && source.Get("prefill", false) ? w["selected"] : ""
     w["rows"] := []
     w["exampleVariants"] := Map()
     w["rowEdits"] := Map()
@@ -148,7 +148,7 @@ VocabShow(source, ask := false, autoGenerate := true) {
         : (source.Get("blocked", false) ? "Protected or oversized selection. Paste text manually."
         : (w["verified"] ? "Sentence recovered. Ready to mine." : "Review the original text before generating."))
     VocabRenderRows()
-    VocabShowWindow(w)
+    VocabShowWindow(w, activate)
     if ask
         w["source"].Focus()
     if !ask && autoGenerate && w["verified"] && !ParseBooleanValue(GetSetting("settings", "confirm_before_send", true), true)
@@ -236,17 +236,17 @@ VocabBuildWindow() {
 
 ; All measurements are GUI logical units. Use the same layout in both modes.
 ; The first show has a larger translation pane; subsequent shows retain size.
-VocabShowWindow(w) {
+VocabShowWindow(w, activate := true) {
     layout := w["layout"]
     if layout["shown"] {
-        w["gui"].Show()
+        w["gui"].Show(activate ? "" : "NA")
         return
     }
     MonitorGetWorkArea(, &left, &top, &right, &bottom)
     scale := A_ScreenDPI / 96
     width := Max(640, Min(710, Floor((right-left) / scale) - 24))
     height := Max(585, Min(730, Floor((bottom-top) / scale) - 54))
-    w["gui"].Show("w" width " h" height)
+    w["gui"].Show("w" width " h" height (activate ? "" : " NA"))
     layout["shown"] := true
 }
 
@@ -1173,6 +1173,9 @@ VocabSettings(*) {
     g.AddText("xm", "Translation language")
     translation := g.AddEdit("xm w480", state["translation"])
     g.AddText("xm w480", "AI provider: " GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode")) " (shared AI Tools settings)")
+    ; Managed in the existing settings; action applies immediately and does
+    ; not modify the language, provider settings, deck or export queue.
+    VocabChromeSettingsControls(g)
     g.AddText("xm", "Anki deck")
     deck := g.AddDropDownList("xm w480", [])
     g.AddText("xm", "Existing Anki note type")
