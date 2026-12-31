@@ -107,7 +107,7 @@ VocabChromeTranslationPrepare(p) {
     mode := route["mode"], model := route["model"]
     endpoint := GetSetting(mode, "endpoint")
     provider := DetectProvider(endpoint)
-    defaultKey := provider = "gemini" ? "default_api_key_gemini" : "default_api_key"
+    defaultKey := GetProviderKeyField(provider)
     apiKey := GetSetting(mode, "api_key", GetSetting("settings", defaultKey))
     if !IsValidSetting(endpoint, "endpoint") || !IsValidSetting(apiKey, defaultKey)
         throw Error("Provider not configured")

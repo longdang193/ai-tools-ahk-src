@@ -75,6 +75,12 @@ CreateFirstRunSettings(retrySettings, templatePath, "retry-key", "mode_gemini", 
 Assert(IniRead(retrySettings, "settings", "default_api_key_gemini", "") = "retry-key", "Retry did not write credential")
 Assert(IniRead(retrySettings, "settings", "default_mode", "") = "mode_gemini", "Retry did not write provider mode")
 Assert(!FileExist(retrySettings ".setup.tmp"), "Temporary file remained after successful retry")
+
+deepseekSettings := A_ScriptDir "\deepseek.ini"
+CreateFirstRunSettings(deepseekSettings, templatePath, "mock-deepseek-key", "mode_deepseek_flash", "default_api_key_deepseek")
+Assert(IniRead(deepseekSettings, "settings", "default_api_key_deepseek", "") = "mock-deepseek-key", "DeepSeek setup did not save its key")
+Assert(IniRead(deepseekSettings, "settings", "default_api_key", "") = "", "DeepSeek setup wrote the OpenAI key")
+Assert(IniRead(deepseekSettings, "settings", "default_mode", "") = "mode_deepseek_flash", "DeepSeek setup did not select Flash")
 ExitApp(0)
 "@
     Set-Content -LiteralPath $harnessPath -Value $harness -NoNewline

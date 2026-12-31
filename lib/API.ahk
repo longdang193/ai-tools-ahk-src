@@ -12,12 +12,24 @@ global _waitCursorChanged := false
 DetectProvider(endpoint) {
     endpoint := StrLower(endpoint)
 
+    ; Match the official HTTPS host, not a path or lookalike domain. A
+    ; DeepSeek key must never be selected for an unrelated custom endpoint.
+    if RegExMatch(endpoint, "^https://api\.deepseek\.com(?::443)?/")
+        return "deepseek"
     if (InStr(endpoint, "generativelanguage.googleapis.com")) {
         return "gemini"
     } else if (InStr(endpoint, "openai.azure.com")) {
         return "azure"
     } else {
         return "openai"
+    }
+}
+
+GetProviderKeyField(provider) {
+    switch provider {
+        case "gemini": return "default_api_key_gemini"
+        case "deepseek": return "default_api_key_deepseek"
+        default: return "default_api_key"
     }
 }
 
@@ -106,6 +118,18 @@ GetBody(mode, promptName, prompt, input, promptEnd, modelOverride := unset) {
     if (stop != "")
         body["stop"] := stop
 
+    ; DeepSeek's current Chat Completions models enable thinking by default.
+    ; Explicitly disable it by default for latency-sensitive personal tasks;
+    ; an independent profile or prompt can opt in. Other providers never
+    ; receive this provider-specific parameter.
+    if DetectProvider(GetSetting(mode, "endpoint")) = "deepseek" {
+        effort := StrLower(Trim(String(GetSetting(promptName, "reasoning_effort", GetSetting(mode, "reasoning_effort", "none")))))
+        if effort = ""
+            effort := "none"
+        if !RegExMatch(effort, "^(none|low|high|max)$")
+            throw Error("DeepSeek reasoning_effort must be none, low, high or max")
+        body["reasoning_effort"] := effort
+    }
     return body
 }
 
@@ -212,7 +236,8 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
         return
     }
 
-    defaultApiKey := provider == "gemini" ? GetSetting("settings", "default_api_key_gemini") : GetSetting("settings", "default_api_key")
+    apiKeyFieldName := GetProviderKeyField(provider)
+    defaultApiKey := GetSetting("settings", apiKeyFieldName)
     apiKey := GetSetting(mode, "api_key", defaultApiKey)
     timeout := GetSetting("settings", "timeout", DEFAULT_API_TIMEOUT)
     connectTimeout := GetSetting("settings", "connect_timeout", DEFAULT_CONNECT_TIMEOUT)
@@ -230,7 +255,6 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
         MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
         return
     }
-    apiKeyFieldName := provider == "gemini" ? "default_api_key_gemini" : "default_api_key"
     if !IsValidSetting(apiKey, apiKeyFieldName) {
         if IsObject(_requestMetrics) {
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
