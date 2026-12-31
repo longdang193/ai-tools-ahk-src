@@ -23,7 +23,11 @@
     "res/icon.ico",
     "res/style.css",
     "res/wait-1.ani",
-    "res/wait-2.ani"
+    "res/wait-2.ani",
+    "lib/VocabularyChromeBridge.ahk",
+    "chrome-bridge/NativeHost.cs",
+    "chrome-bridge/Install.ps1",
+    "chrome-bridge/README.md"
   ],
   "forbiddenPatterns": [
     "^settings\\.ini$",

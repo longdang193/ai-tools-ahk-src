@@ -201,3 +201,7 @@ TheArkive (JXON_ahk2, M-ArkDown_ahk2), iseahound (SetSystemCursor), and the AHK 
 - https://github.com/TheArkive/JXON_ahk2
 - https://github.com/TheArkive/M-ArkDown_ahk2
 
+
+### Subtitle Mine for Chrome
+
+The optional local bridge in [chrome-bridge](chrome-bridge/README.md) lets the matching Subtitle Mine Chrome extension open the existing Vocabulary Capture review window with the original sentence and selected expression. It never automatically calls AI or writes to Anki. Install once, then reload AI Tools.
