@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0
 #Warn All, Off
 #Include ..\lib\_jxon.ahk
 #Include ..\lib\_Cursor.ahk
@@ -48,6 +48,42 @@ for wrong in [Jxon_Dump(["ok", 1]), Jxon_Dump(["ok", ""]), Jxon_Dump(Map("text",
     openai["choices"][1]["message"]["content"] := wrong
     Reject(openai, "openai", 2)
 }
+
+; Strict exact-count recovery for common compatible-envelope variants.
+ExpectStatus(data, provider, count, status) {
+    actual := ""
+    try VocabChromeTranslationParse(VocabJson(data), provider, count)
+    catch as err
+        actual := err is ValueError ? err.Extra : "unexpected"
+    Check(actual = status, "Expected " status ", got " actual)
+}
+OpenAiFixture(content, reason := "stop") {
+    return Map("choices", [Map("message", Map("content", content), "finish_reason", reason)])
+}
+wrapped := VocabJson(Map("translations", ["One", "Two"]))
+for content in [wrapped, [Map("type", "reasoning", "text", "hidden"), Map("type", "text", "text", "["), Map("type", "output_text", "text", '"One","Two"]')]] {
+    result := VocabChromeTranslationParse(VocabJson(OpenAiFixture(content)), "openai", 2)
+    Check(result.Length = 2 && result[1] = "One" && result[2] = "Two", "Compatible final text rejected")
+}
+result := VocabChromeTranslationParse(VocabJson(OpenAiFixture('"One"')), "openai", 1)
+Check(result.Length = 1 && result[1] = "One", "Unambiguous quoted single translation rejected")
+ExpectStatus(OpenAiFixture('"One"'), "openai", 2, "invalid_json")
+ExpectStatus(OpenAiFixture('One'), "openai", 1, "invalid_json")
+ExpectStatus(OpenAiFixture('["One"'), "openai", 1, "invalid_json")
+ExpectStatus(OpenAiFixture('{"translations":["One"]'), "openai", 1, "invalid_json")
+ExpectStatus(OpenAiFixture('["One"]'), "openai", 2, "translation_count_mismatch")
+ExpectStatus(OpenAiFixture('["One",""]'), "openai", 2, "invalid_translation")
+ExpectStatus(OpenAiFixture('["One",false]'), "openai", 2, "invalid_translation")
+ExpectStatus(OpenAiFixture(''), "openai", 1, "empty_response")
+ExpectStatus(OpenAiFixture([Map("type", "reasoning", "text", '["hidden"]')]), "openai", 1, "empty_response")
+ExpectStatus(OpenAiFixture('["One"]', "length"), "openai", 1, "response_truncated")
+ExpectStatus(OpenAiFixture('["One"]', "content_filter"), "openai", 1, "provider_refused")
+ExpectStatus(OpenAiFixture([Map("type", "refusal", "refusal", "hidden")]), "openai", 1, "provider_refused")
+ExpectStatus(Map("promptFeedback", Map("blockReason", "SAFETY")), "gemini", 1, "provider_refused")
+ExpectStatus(Map("candidates", []), "gemini", 1, "empty_response")
+ExpectStatus(Map("error", Map("message", "not exposed")), "openai", 1, "provider_error")
+for pair in [[400,"provider_rejected"],[401,"provider_auth"],[403,"provider_auth"],[404,"provider_model"],[429,"rate_limited"],[503,"provider_server_error"]]
+    Check(VocabChromeTranslationHttpStatus(pair[1]) = pair[2], "HTTP status mismatch")
 
 ; Native and provider boundaries must preserve strings exactly; JSON in the
 ; model's text may itself contain escaped Unicode, including surrogate pairs.

@@ -49,6 +49,11 @@ class MockProvider(BaseHTTPRequestHandler):
         texts = json.loads(prompt.split("\n")[-1])
         calls.append((self.path, body, texts))
         mode = texts[0]
+        if mode.startswith("http-error-"):
+            self.send_response(int(mode.rsplit("-", 1)[-1]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if mode == "pipe-cap":
             translated = [big_text] * len(texts)
         elif mode == "unicode":
@@ -58,10 +63,20 @@ class MockProvider(BaseHTTPRequestHandler):
         # Escaped inner JSON and escaped outer provider envelope: both layers
         # must preserve multilingual and literal true/false strings.
         content = json.dumps(translated, ensure_ascii=True)
+        if mode == "count-mismatch":
+            content = '["Only one"]'
+        elif mode == "bad-json":
+            content = '["Missing closing delimiter"'
+        elif mode == "empty-response":
+            content = ""
+        elif mode == "wrapped-result":
+            content = json.dumps({"translations": translated})
         if gemini:
             reply = {"candidates": [{"content": {"parts": [{"thought": True, "text": "hidden"}, {"text": content}]},
                                      "finishReason": "STOP"}]}
         else:
+            if mode == "typed-result":
+                content = [{"type": "reasoning", "text": "not a translation"}, {"type": "text", "text": content}]
             reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
         if mode in ("declared-cap", "raw-cap"):
             reply["padding"] = "x" * (limit + 1)
@@ -189,6 +204,14 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             assert "TRANSLATION SYSTEM" in json.dumps(body)
             provider_name = "Gemini" if gemini else "OpenAI"
             print(f"PASS {provider_name} effective model, separate prompt, Unicode + literal string round trip ({elapsed:.2f}s)")
+            for fixture,status in [("count-mismatch","translation_count_mismatch"),("bad-json","invalid_json"),("empty-response","empty_response"),("http-error-401","provider_auth"),("http-error-400","provider_rejected"),("http-error-429","rate_limited"),("http-error-503","provider_server_error")]:
+                answer, elapsed = native([fixture, "second"])
+                assert answer == {"status": status}, (fixture, answer, elapsed)
+            for fixture in (["wrapped-result"] if gemini else ["wrapped-result", "typed-result"]):
+                answer, elapsed = native([fixture,"second"])
+                assert answer == {"status":"ok","texts":["OK "+fixture,"OK second"]}, (fixture, answer, elapsed)
+            print(f"PASS {provider_name} precise errors, explicit structured response variants")
+
             # 7 rows fit transport; 8 rows have individually valid translations
             # but >65,536 bytes in UTF-8. Both paths must terminate promptly.
             answer, elapsed = native(["pipe-cap"] * 7)
