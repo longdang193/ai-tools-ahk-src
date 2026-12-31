@@ -129,6 +129,37 @@ Check(InStr(prepared["body"]["contents"][1]["parts"][1]["text"], "TRANSLATION SY
 _settingsCache.Delete("vocabulary_capture.model")
 prepared := VocabChromeTranslationPrepare(p)
 Check(InStr(prepared["endpoint"], "/expensive-default:"), "missing model override did not fall back")
+
+; An independent subtitle route must use only its own endpoint, credentials and model.
+_settingsCache["settings.default_mode"] := "custom"
+_settingsCache["custom.endpoint"] := "http://127.0.0.1:1234/v1/chat/completions"
+_settingsCache["custom.api_key"] := "custom-key"
+_settingsCache["custom.model"] := "custom-model"
+_settingsCache["vocabulary_capture.mode"] := "fixture"
+_settingsCache["vocabulary_capture.model"] := "vocab-model"
+_settingsCache["subtitle_translation.mode"] := "custom"
+_settingsCache["subtitle_translation.model"] := "subtitle-model"
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["provider"] = "openai" && prepared["endpoint"] = _settingsCache["custom.endpoint"], "independent endpoint mismatch")
+Check(prepared["apiKey"] = "custom-key" && prepared["body"]["model"] = "subtitle-model", "independent model/key mismatch")
+Check(GetBodyParams("fixture", "vocabulary_capture")["model"] = "vocab-model", "vocabulary override accidentally changed")
+Check(GetBodyParams("custom", "prompt_example")["model"] = "custom-model", "general default accidentally changed")
+_settingsCache.Delete("subtitle_translation.model")
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["body"]["model"] = "custom-model", "independent profile model did not fall back")
+_settingsCache["subtitle_translation.mode"] := "fixture"
+_settingsCache["subtitle_translation.model"] := "separate-gemini"
+prepared := VocabChromeTranslationPrepare(p)
+Check(prepared["provider"] = "gemini" && InStr(prepared["endpoint"], "/separate-gemini:") && prepared["apiKey"] = "mock-key", "independent Gemini route mismatch")
+_settingsCache["subtitle_translation.mode"] := ""
+prepared := VocabChromeTranslationPrepare(p)
+Check(InStr(prepared["endpoint"], "/vocab-model:"), "empty translation mode did not inherit vocabulary")
+_settingsCache["subtitle_translation.mode"] := "missing-profile"
+rejected := false
+try VocabChromeTranslationPrepare(p)
+catch
+    rejected := true
+Check(rejected, "invalid translation route silently used another provider")
 _settingsCache.Clear()
 
 ; Provider raw byte cap is separate from the UTF-8 encoded pipe cap.

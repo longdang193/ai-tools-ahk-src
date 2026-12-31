@@ -135,15 +135,22 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
     app = None
     owns_registry = False
 
-    def write_settings(gemini=False):
-        endpoint = f"http://127.0.0.1:{provider.server_port}/"
-        endpoint += "generativelanguage.googleapis.com/{model}:generateContent" if gemini else "v1/chat/completions"
+    def write_settings(gemini=False, independent=False):
+        base = f"http://127.0.0.1:{provider.server_port}/"
+        def endpoint(use_gemini):
+            return base + ("generativelanguage.googleapis.com/{model}:generateContent" if use_gemini else "v1/chat/completions")
+        mining_endpoint = endpoint(not gemini if independent else gemini)
+        translation = (
+            f"[mode_translation]\nendpoint={endpoint(gemini)}\napi_key=mock-translation-key\nmodel=translation-profile\n"
+            "[subtitle_translation]\nmode=mode_translation\nmodel=translation-override\nprompt_system=TRANSLATION SYSTEM\n"
+            if independent else "[subtitle_translation]\nmodel=wrong-override\nprompt_system=TRANSLATION SYSTEM\n"
+        )
         (root / "settings.ini").write_text(
             "[settings]\ndefault_mode=mode_fixture\nconfirm_before_send=false\n"
             "mine_hotkey=^!+F12\nask_hotkey=^!+F8\nmenu_hotkey=^!+F11\ncancel_hotkey=^!+F10\n"
-            f"[mode_fixture]\nendpoint={endpoint}\napi_key=mock-key\nmodel=expensive-default\n"
+            f"[mode_fixture]\nendpoint={mining_endpoint}\napi_key=mock-key\nmodel=expensive-default\n"
             "[vocabulary_capture]\nmodel=cheap-override\nprompt_system=MINING SYSTEM\n"
-            "[subtitle_translation]\nmodel=wrong-override\nprompt_system=TRANSLATION SYSTEM\n[popup_menu]\n",
+            + translation + "[popup_menu]\n",
             encoding="utf-8",
         )
 
@@ -224,6 +231,19 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
                 assert answer == {"status": "response_too_large"}, (answer, elapsed)
                 print(f"PASS {provider_name} {mode} provider bytes rejected ({elapsed:.2f}s)")
             assert native(["after-errors"])[0] == {"status": "ok", "texts": ["OK after-errors"]}
+            stop_app()
+        for gemini in (False, True):
+            write_settings(gemini, independent=True)
+            start_app()
+            answer, elapsed = native(["independent"])
+            assert answer == {"status": "ok", "texts": ["OK independent"]}, answer
+            path, body, actual = calls[-1]
+            assert actual == ["independent"], actual
+            assert (path.endswith("/translation-override:generateContent") if gemini
+                    else path == "/v1/chat/completions" and body["model"] == "translation-override"), (path, body)
+            assert "MINING SYSTEM" not in json.dumps(body)
+            assert "TRANSLATION SYSTEM" in json.dumps(body)
+            print(f"PASS {'Gemini' if gemini else 'OpenAI-compatible'} independent route with opposite mining provider ({elapsed:.2f}s)")
             stop_app()
     finally:
         stop_app()

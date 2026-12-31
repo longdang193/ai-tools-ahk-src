@@ -364,5 +364,13 @@ notepad.exe={End}^{Up}^+{Down}+{Left}
 ; Optional mining-specific provider/model override. Existing provider credentials are reused.
 [vocabulary_capture]
 ; mode=mode_gemini
+; model=gemini-2.5-flash-lite
 max_tokens=3000
 temperature=0.2
+
+; Optional independent online subtitle translation route for Subtitle Mine.
+; Without a mode, reuse the effective Vocabulary Capture provider and model.
+; Set a mode to use that profile's model; optionally override the model below.
+[subtitle_translation]
+; mode=mode_gemini_2_5_flash
+; model=gemini-2.5-flash

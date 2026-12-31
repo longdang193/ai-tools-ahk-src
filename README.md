@@ -153,7 +153,22 @@ default_mode = mode_chat_completion_9router ; 9Router (template default)
 ; default_mode = mode_gemini                 ; Google Gemini
 ```
 
-Individual prompts can override the mode by setting `mode=mode_gemini` in their prompt section.
+Each task can use its own provider profile (`mode`) and model. A profile holds the endpoint, model, and optional API key; credentials are reused from the profile or the existing provider-specific default. For example, keep general AI prompts on 9Router, Vocabulary Capture on Gemini Flash-Lite, and Subtitle Mine online translation on Gemini Flash:
+
+```ini
+[settings]
+default_mode=mode_chat_completion_9router
+
+[vocabulary_capture]
+mode=mode_gemini
+model=gemini-2.5-flash-lite
+
+[subtitle_translation]
+mode=mode_gemini_2_5_flash
+model=gemini-2.5-flash
+```
+
+Edit the existing sections in `settings.ini` (do not duplicate them), configure the corresponding API keys and profiles, then choose **Reload settings** in the AI Tools tray menu. These examples use existing template profiles; custom OpenAI-compatible endpoints can be configured in additional mode sections. Individual prompts can also override `mode` and `model` in their own prompt section. An omitted prompt or vocabulary mode inherits the default; an omitted or empty subtitle translation mode inherits the effective vocabulary provider **and model** for compatibility. To select a different subtitle model, set its mode explicitly, even when it is the same provider; otherwise the subtitle model setting is ignored. No automatic provider fallback occurs on errors.
 
 ### Review Before Send
 
@@ -204,4 +219,4 @@ TheArkive (JXON_ahk2, M-ArkDown_ahk2), iseahound (SetSystemCursor), and the AHK 
 
 ### Subtitle Mine for Chrome
 
-The optional local bridge in [chrome-bridge](chrome-bridge/README.md) lets the matching Subtitle Mine Chrome extension open the existing Vocabulary Capture review window with the original sentence and selected expression. Opening Vocabulary Capture never automatically calls AI or writes to Anki. The optional online subtitle translation mode uses the existing configured provider only when selected in Chrome. In the AI Tools tray menu > Chrome subtitle mining, or Vocabulary Capture > Settings, click Enable / repair Chrome integration once. AI Tools maintains the helper automatically on subsequent reloads.
+The optional local bridge in [chrome-bridge](chrome-bridge/README.md) lets the matching Subtitle Mine Chrome extension open the existing Vocabulary Capture review window with the original sentence and selected expression. Opening Vocabulary Capture never automatically calls AI or writes to Anki. The optional online subtitle translation mode uses its configured task route only when selected in Chrome; if no independent mode is configured, it inherits the effective Vocabulary Capture route. In the AI Tools tray menu > Chrome subtitle mining, or Vocabulary Capture > Settings, click Enable / repair Chrome integration once. AI Tools maintains the helper automatically on subsequent reloads.
