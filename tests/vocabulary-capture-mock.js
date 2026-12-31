@@ -1,7 +1,7 @@
 // Disposable loopback fixture: never calls a real AI service or Anki.
 const http = require("node:http");
 const fs = require("node:fs");
-const stats = { ai: 0, adds: 0, fields: null, dense: 0, ask: 0, examples: 0, exampleMode: "", words: [], failWord: "" };
+const stats = { ai: 0, adds: 0, fields: null, dense: 0, ask: 0, examples: 0, exampleMode: "", corrections: 0, correctionMode: "", mineMode: "", words: [], failWord: "" };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", chunk => body += chunk);
@@ -24,7 +24,23 @@ const server = http.createServer((req, res) => {
         const entries = context.requested
           ? [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("Zweifel", "doubts", ["Zweifel"])]
           : [entry("Zweifel haben", "to have doubts", ["Zweifel hatte"]), entry("sich herausstellen", "to turn out", ["stellte", "sich", "heraus"])];
-        if (context.mode === "new_example") {
+        if (context.mode === "correct_source") {
+          stats.corrections++;
+          stats.lastCorrection = context;
+          let corrected = context.source.replace("1 ihrer", "einer ihrer").replace("speziellem", "speziellen");
+          if (stats.correctionMode === "wrong_number") corrected = context.source.replace("12 Freunde", "13 Freunde");
+          if (stats.correctionMode === "negation") corrected = context.source.replace("nicht ", "");
+          if (stats.correctionMode === "delete_sentence") corrected = context.source.replace("Nein. ", "");
+          result = {choices: [{message: {content: JSON.stringify({corrected_sentence: corrected})}, finish_reason: "stop"}]};
+        } else if (stats.mineMode === "invalid" && !context.mode) {
+          result = {choices: [{message: {content: '{"entries":[]}'}, finish_reason: "stop"}]};
+        } else if (!context.mode && context.source.startsWith("Das war nur ")) {
+          const friends = [
+            entry("speziell", "special", [context.source.includes("speziellem") ? "speziellem" : "speziellen"]),
+            entry("Freund", "friend", ["Freunde"])
+          ].map(e => ({...e, translation:"That was only one of her special friends."}));
+          result = {choices: [{message: {content: JSON.stringify({entries: context.requested ? [friends[0]] : friends})}, finish_reason: "stop"}]};
+        } else if (context.mode === "new_example") {
           stats.examples++;
           if (!context.expression || !context.meaning || !context.original_example || !message.includes("exactly one NEW"))
             throw new Error("Missing per-entry alternative context");
@@ -154,6 +170,10 @@ const server = http.createServer((req, res) => {
           value = 123455 + stats.adds;
         } else if (action === "testSetFail") {
           stats.failWord = params.word; value = true;
+        } else if (action === "testSetCorrectionMode") {
+          stats.correctionMode = params.mode; value = true;
+        } else if (action === "testSetMineMode") {
+          stats.mineMode = params.mode; value = true;
         } else if (action === "testSetExampleMode") {
           stats.exampleMode = params.mode; value = true;
         } else if (action === "testStats") value = stats;
@@ -165,7 +185,7 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, {"Content-Type": "application/json"});
         res.end(JSON.stringify(result));
       };
-      if (req.url.includes("slow=1") || (req.url.startsWith("/v1/chat/completions") && (body.includes("Cancel fixture") || (body.includes("new_example") && stats.exampleMode === "delayed")))) setTimeout(respond, 2500);
+      if (req.url.includes("slow=1") || (req.url.startsWith("/v1/chat/completions") && (body.includes("Cancel fixture") || (body.includes("correct_source") && stats.correctionMode === "delayed") || (body.includes("new_example") && stats.exampleMode === "delayed")))) setTimeout(respond, 2500);
       else respond();
     } catch (error) {
       res.writeHead(500, {"Content-Type": "application/json"});
