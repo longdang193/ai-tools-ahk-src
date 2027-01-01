@@ -47,8 +47,24 @@ CompileWithHostLock(mode, ctx, temp) {
     }
     if mode = "transient"
         SetTimer(ReleaseTestHostLock, -500)
+    else if mode = "startup"
+        SetTimer(ReleaseTestHostLock, -3500)
     else if mode = "source-changed"
         SetTimer(() => FileAppend(Chr(10) "// changed during replacement" Chr(10), ctx["source"], "UTF-8-RAW"), -200)
+}
+global testStartupAttempts := 0
+TestStartupEnable(ctx) {
+    global testStartupAttempts
+    testStartupAttempts++
+    if testStartupAttempts=1
+        VocabChromeEnable(ctx, CompileWithHostLock.Bind("startup"))
+    else
+        VocabChromeEnable(ctx)
+}
+TestPersistentStartupLock(ctx) {
+    global testStartupAttempts
+    testStartupAttempts++
+    throw VocabChromeHostLockedError(32)
 }
 base := A_Temp "\vocab-chrome-managed-test-" DllCall("GetCurrentProcessId", "uint")
 key := "HKCU\Software\AI-Tools\SubtitleMineTest-" DllCall("GetCurrentProcessId", "uint")
@@ -105,6 +121,59 @@ try {
         "Changed source during replacement installed stale bridge or damaged receipt")
     Check(VocabChromeEnsureInstalled(ctx), "Repair after lock failure did not compile")
     FileAppend("PASS bounded native host replacement: transient recovery, permanent rollback, stale-build rejection" Chr(10), "*")
+    ; A lock that outlasts the first three-second replacement attempt must
+    ; not permanently strand startup. Exercise the real isolated file lock
+    ; and one-shot timer, shortening only the production delay for CI.
+    if !DllCall("FindWindowW", "str", "AutoHotkeyGUI", "str", "AI Tools Vocabulary Capture Bridge v1", "ptr") {
+        hash := VocabChromeHash(ctx["exe"]), receiptText := FileRead(ctx["receipt"], "UTF-8")
+        FileAppend(Chr(10) "// late startup lock recovery" Chr(10), ctx["source"], "UTF-8-RAW")
+        testStartupAttempts := 0
+        VocabChromeStartup(ctx,TestStartupEnable,1000)
+        Check(testStartupAttempts=1 && IsObject(_vocabChromeStartupRetry) && !IsObject(_vocabChromeBridge),
+            "Startup did not schedule exactly one delayed local repair")
+        Check(VocabChromeHash(ctx["exe"])=hash && FileRead(ctx["receipt"], "UTF-8")=receiptText,
+            "Startup lock damaged prior executable or receipt")
+        deadline := DllCall("GetTickCount64","uint64")+8000
+        while !IsObject(_vocabChromeBridge) && DllCall("GetTickCount64","uint64")<deadline
+            Sleep(25)
+        Check(testStartupAttempts=2 && IsObject(_vocabChromeBridge) && !IsObject(_vocabChromeStartupRetry),
+            "Delayed startup repair did not recover")
+        Check(!VocabChromeEnsureInstalled(ctx, NoCompile), "Delayed repair receipt not verified")
+        VocabChromeDisable(ctx)
+        RegWrite(ctx["manifest"], "REG_SZ", key)
+        ; A permanently locked bridge retries once, then stops.
+        testStartupAttempts := 0
+        VocabChromeStartup(ctx,TestPersistentStartupLock,100)
+        Sleep(350)
+        Check(testStartupAttempts=2 && !IsObject(_vocabChromeStartupRetry) && !IsObject(_vocabChromeBridge),
+            "Persistent startup lock retried more than once")
+        ; Successful explicit repair cancels the queued attempt as well.
+        testStartupAttempts := 0
+        VocabChromeStartup(ctx,TestPersistentStartupLock,200)
+        VocabChromeEnable(ctx,NoCompile)
+        Sleep(300)
+        Check(testStartupAttempts=1 && IsObject(_vocabChromeBridge) && !IsObject(_vocabChromeStartupRetry),
+            "Manual repair did not cancel pending startup retry")
+        VocabChromeDisable(ctx)
+        RegWrite(ctx["manifest"], "REG_SZ", key)
+        ; A user disable or a foreign registration must not be undone by
+        ; a pending startup repair, even if it would otherwise succeed.
+        testStartupAttempts := 0
+        VocabChromeStartup(ctx,TestPersistentStartupLock,200)
+        VocabChromeDisable(ctx)
+        Sleep(300)
+        Check(testStartupAttempts=1 && !VocabChromeRegistered(ctx) && !IsObject(_vocabChromeStartupRetry),
+            "Disable did not cancel pending repair")
+        RegWrite(ctx["manifest"], "REG_SZ", key)
+        testStartupAttempts := 0
+        VocabChromeStartup(ctx,TestPersistentStartupLock,200)
+        RegWrite("C:\unrelated\host.json", "REG_SZ", key)
+        Sleep(300)
+        Check(testStartupAttempts=1 && RegRead(key)="C:\unrelated\host.json" && !IsObject(_vocabChromeStartupRetry),
+            "Delayed repair touched unrelated registration")
+        RegWrite(ctx["manifest"], "REG_SZ", key)
+        FileAppend("PASS one-shot delayed startup repair, exhausted lock, disabled/foreign registration guards" Chr(10), "*")
+    }
     VocabChromeWriteAtomic(ctx["receipt"], "[]")
     Check(VocabChromeEnsureInstalled(ctx), "Corrupt receipt not recovered")
     RegWrite("C:\unrelated\host.json", "REG_SZ", key)
@@ -134,6 +203,8 @@ try {
     }
     FileAppend("PASS managed bridge compile, reuse, repair, failure rollback, settings enable/disable" Chr(10), "*")
 } finally {
+    VocabChromeCancelStartupRetry()
+    ReleaseTestHostLock()
     try RegDeleteKey(key)
     ; Generated fixture only.
     if DirExist(base)

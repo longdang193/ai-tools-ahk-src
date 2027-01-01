@@ -81,7 +81,7 @@ VocabSmartMergeFingerprint(mode,provider,endpoint,template) {
     ; Random session-local opaque token: even an endpoint containing an API
     ; query credential is never exposed or hashed into an externally visible
     ; digest. Reload generation invalidates receipts, including changed keys.
-    next := VocabJson(["smart-merge-prompt-v6",GetConfigGeneration(),mode,provider,endpoint,template])
+    next := VocabJson(["smart-merge-prompt-v7",GetConfigGeneration(),mode,provider,endpoint,template])
     if fingerprint="" || StrCompare(identity,next,true)!=0 {
         bytes := Buffer(16)
         if DllCall("bcrypt\BCryptGenRandom","ptr",0,"ptr",bytes,"uint",bytes.Size,"uint",2,"uint")
@@ -277,10 +277,20 @@ VocabSmartMergeIntegritySafe(left,right,target) {
         return false
 }
 
-VocabSmartMergeWords(text) {
+VocabSmartMergeWords(text, preserveCase := false) {
     ; Tokenize CJK scripts by visible characters, other words as whole tokens.
-    ; Apostrophe-bearing contractions remain one lexical token.
-    return VocabCorrectionMatches(text,"[\p{Han}\p{Hiragana}\p{Katakana}]|[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*")
+    ; Apostrophe-bearing contractions remain one lexical token. The existing
+    ; shared-source word counts use folded text; single-track spelling checks
+    ; must see the actual source capitalization, not those normalized tokens.
+    static pattern := "[\p{Han}\p{Hiragana}\p{Katakana}]|[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*"
+    if !preserveCase
+        return VocabCorrectionMatches(text,pattern)
+    words := [], pos := 1
+    while found := RegExMatch(text,pattern,&m,pos) {
+        words.Push(m[0])
+        pos := found + m.Len
+    }
+    return words
 }
 
 VocabSmartMergeWordCounts(text) {
@@ -320,7 +330,7 @@ VocabSmartMergeSingleTrackProposalSafe(primary,text,language) {
         || !VocabSmartMergeSameFacts(primary,text,language)
         || !VocabSmartMergeIntegritySafe(primary,text,language="de" ? "German" : language)
         return false
-    a := VocabSmartMergeWords(primary), b := VocabSmartMergeWords(text)
+    a := VocabSmartMergeWords(primary,true), b := VocabSmartMergeWords(text,true)
     if a.Length!=b.Length
         return false
     changed := 0
@@ -331,7 +341,15 @@ VocabSmartMergeSingleTrackProposalSafe(primary,text,language) {
             || !RegExMatch(word,"\A\p{L}[\p{L}\p{M}]*\z") || !RegExMatch(b[i],"\A\p{L}[\p{L}\p{M}]*\z")
             return false
         ; The changed letter may not flip the case of the initial letter.
-        if (RegExMatch(word,"^\p{Lu}")!=RegExMatch(b[i],"^\p{Lu}"))
+        capitalized := !!RegExMatch(word,"^\p{Lu}")
+        if capitalized != !!RegExMatch(b[i],"^\p{Lu}")
+            return false
+        ; A proper name cannot be verified from one transcript. Decline
+        ; obvious name shapes, while allowing German standalone nouns and
+        ; ordinary sentence-initial spelling errors. This is not a name parser.
+        if capitalized && ((language="en" && i>1)
+            || (i>1 && RegExMatch(a[i-1],"^\p{Lu}"))
+            || (i<a.Length && RegExMatch(a[i+1],"^\p{Lu}")))
             return false
     }
     if changed!=1 || Abs(StrLen(primary)-StrLen(text))>1
@@ -345,8 +363,12 @@ VocabSmartMergeSingleTrackProposalSafe(primary,text,language) {
     ; never change punctuation, whitespace, case of the remainder, or a digit.
     if Max(endA-start+1,endB-start+1)!=1
         return false
-    return (endA<start || RegExMatch(SubStr(primary,start,1),"\A\p{L}\z"))
-        && (endB<start || RegExMatch(SubStr(text,start,1),"\A\p{L}\z"))
+    oldLetter := endA<start ? "" : SubStr(primary,start,1)
+    newLetter := endB<start ? "" : SubStr(text,start,1)
+    if oldLetter!="" && newLetter!="" && (!!RegExMatch(oldLetter,"^\p{Lu}") != !!RegExMatch(newLetter,"^\p{Lu}"))
+        return false
+    return (oldLetter="" || RegExMatch(oldLetter,"\A\p{L}\z"))
+        && (newLetter="" || RegExMatch(newLetter,"\A\p{L}\z"))
 }
 
 VocabSmartMergeCorrectedSafe(item,text,language) {
