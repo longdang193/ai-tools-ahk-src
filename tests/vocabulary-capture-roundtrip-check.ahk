@@ -592,6 +592,7 @@ try {
     queue := VocabLoadState()["queue"]
     Check("exact colon example persisted", queue[queue.Length-1]["entry"]["example"], "Beim Haustausch lernt man ein Land ganz anders kennen.")
     Check("second colon example persisted", queue[queue.Length]["entry"]["example"], "Man lebt eher wie die Menschen vor Ort.")
+    CheckStudyExportRouting(w,endpoint)
     w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {
@@ -648,4 +649,50 @@ WaitResult() {
     }
     if _vocabWindow.Get("pending", false)
         throw Error("Structured provider failed: " _vocabWindow["status"].Text)
+}
+
+CheckStudyExportRouting(w,endpoint) {
+    global _vocabState
+    ; A General-profile pending entry can be explicitly added with the selected
+    ; Medicine profile. An unrelated cross-language conflict must not block it.
+    _vocabState := VocabNewState()
+    _vocabState["deck"] := "Scratch", _vocabState["model"] := "Scratch Type"
+    _vocabState["fields"] := ["Word","Meaning","Example","Translation"]
+    study := VocabStudyDraft(_vocabState), study["pairs"]["English"] := "English"
+    study["destinations"]["English"] := Map("deck","English deck","model","Scratch Type","fields",["Word","Meaning","Example","Translation"])
+    _vocabState["study"] := study
+    source := "Das Heilmittel wirkt, aber das Gift ist gefährlich."
+    valid := Map("expression","Heilmittel","meaning","remedy","example",source,"translation","The remedy works, but the poison is dangerous.",
+        "ranges",VocabResolveSpans(source,[Map("text","Heilmittel")]))
+    conflict := Map("expression","Gift","meaning","poison","example",source,"translation",valid["translation"],
+        "ranges",VocabResolveSpans(source,[Map("text","Gift")]))
+    enSrc := "He gave her a Gift."
+    english := Map("expression","Gift","meaning","present","example",enSrc,"translation","He gave her a present.",
+        "ranges",VocabResolveSpans(enSrc,[Map("text","Gift")]))
+    pendingRow := Map("entry",valid,"destination",VocabDestination(_vocabState,"German"),"status","pending")
+    oldRow := Map("entry",english,"destination",VocabDestination(_vocabState,"English"),"status","added","noteId",123)
+    _vocabState["queue"] := [oldRow,pendingRow]
+    VocabSaveState(_vocabState)
+    study["active"] := "Medicine & Nursing"
+    VocabSaveState(_vocabState)
+    Check("changing active profile does not silently retag pending export",VocabLoadState()["queue"][2]["destination"]["tags"].Length,1)
+    VocabShow(Map("sentence",source),false,false,false)
+    VocabAcceptRows(w,[conflict,valid],false,source,false,false,0,source,"German")
+    VocabSelectAll()
+    before := VocabAnkiRequest(endpoint,"testStats")["adds"]
+    VocabAddSelectedWith(VocabAnkiRequest.Bind(endpoint))
+    stats := VocabAnkiRequest(endpoint,"testStats")
+    Check("conflicting Gift does not block valid Heilmittel",stats["adds"],before+1)
+    Check("only valid row exported",stats["fields"]["Word"],"Heilmittel")
+    Check("pending note sent with selected profile tags",VocabJson(stats["tags"]),VocabJson(["vocab-mining","medicine","nursing"]))
+    saved := VocabLoadState()
+    Check("retagged pending receipt was updated atomically without duplicate queue row",saved["queue"].Length,2)
+    Check("retagged receipt is marked added",saved["queue"][2]["status"],"added")
+    Check("retagged receipt uses current profile tags",VocabJson(saved["queue"][2]["destination"]["tags"]),VocabJson(stats["tags"]))
+    Check("prior General snapshot remains untouched in memory until replacement",pendingRow["destination"]["tags"].Length,1)
+    Check("previous conflicting language receipt unchanged",saved["queue"][1]["destination"]["language"],"English")
+    Check("local language conflict reported",InStr(w["status"].Text,"language conflict")>0,true)
+    Check("already-added result never retagged",VocabRetagPending(saved,saved["queue"][2],pendingRow["destination"])=saved["queue"][2],true)
+    uncertain := saved["queue"][2].Clone(), uncertain["status"] := "uncertain"
+    Check("uncertain result never retagged",VocabRetagPending(saved,uncertain,pendingRow["destination"])=uncertain,true)
 }

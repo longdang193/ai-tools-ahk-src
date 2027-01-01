@@ -1,0 +1,11 @@
+Derived compact character 2/3-gram frequency data from Optimaize language-detector
+https://github.com/optimaize/language-detector/tree/1a322c462f977b29eca8d3142b816b7111d3fa19/src/main/resources
+Apache License 2.0. Original language profiles: Nakatani Shuyo; project authors
+Nakatani Shuyo, Fabian Kessler, Francois ROLAND, Robert Theis.
+Modified: lowercase/NFC, letter/space n-grams only, top 550 per order, quantized
+log-smoothed relative counts. Short-text profiles where available. Non-target
+competitor profiles are retained to support abstention. No source corpus text
+or third-party code is bundled; inference is implemented locally.
+For longer Han-only text, the Chinese (simplified/traditional) and Japanese
+standard profiles contribute top 1,100 Han unigrams and 450 Han bigrams,
+with an abstention margin against Japanese. Short Han text remains ambiguous.

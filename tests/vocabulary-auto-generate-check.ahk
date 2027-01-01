@@ -198,7 +198,9 @@ try {
     VocabGenerate(false)
     WaitAuto()
     Check("manual Generate still works after disabling", Stats()["ai"], 5)
-    FileAppend("PASS " checks " native auto-generation checks (mock provider).", "*")
+    ; Settings-only editors, actual controls, and real loopback routing.
+    CheckStudySettings(w,sentence)
+    FileAppend("PASS " checks " native auto-generation and study profile checks (mock provider).", "*")
 } catch as e {
     FileAppend("FAIL: " e.Message " (" e.Line ") " e.Stack, "**")
     exitCode := 1
@@ -272,4 +274,212 @@ SavePreference(enabled) {
     _vocabWindow["gui"].Opt("+Disabled")
     VocabSaveSettings(data, state)
     Check("settings saved and closed", IsObject(_vocabModal), false)
+}
+
+CheckStudySettings(w,german) {
+    global _vocabState, _vocabModal
+    english := "The weary traveler bade his companions farewell and set forth ere dawn."
+    Check("existing installation migrates to fixed pair",VocabStudy(_vocabState)["mode"],"German")
+    Check("pinned model loaded",IsObject(VocabLanguageModel()),true)
+    normalized := Trim(RegExReplace(StrLower(VocabNfc(german)),"[^\p{L}\p{M}]+"," "))
+    Check("German normalization is exact",normalized,"obwohl ich anfangs zweifel hatte stellte sich die entscheidung im nachhinein als richtig heraus")
+    Check("whole German passage score",VocabModelClassify(VocabLanguageModel(),normalized,8),"de")
+    Check("German detected offline",VocabDetectLanguageChecked(german),"German")
+    Check("English detected offline",VocabDetectLanguage(english),"English")
+    Check("isolated homograph abstains",VocabDetectLanguage("Gift"),"")
+    Check("Japanese script identified",VocabDetectLanguage("私は日本語を勉強しています。"),"Japanese")
+    Check("Korean script identified",VocabDetectLanguage("오늘 날씨가 정말 좋습니다."),"Korean")
+    mixed := ""
+    Loop 15
+        mixed .= german " "
+    mixed .= english " " english
+    Check("late English suffix past 1024 characters abstains",VocabDetectLanguage(mixed),"")
+    Check("oversized input abstains",VocabDetectLanguage(mixed mixed mixed),"")
+    CheckMixedSentences()
+    before := Stats()["ai"]
+    Check("capture language label hidden",w["language"].Visible,false)
+    VocabSettings()
+    parent := _vocabModal
+    StudyButton(parent,"Language pairs...")
+    StudyWaitModal("Vocabulary Capture · Language pairs")
+    child := _vocabModal
+    edits := StudyControls(child,"Edit")
+    edits[1].Value := "English", edits[2].Value := "English"
+    StudyButton(child,"Add / update pair")
+    Sleep(100)
+    ddls := StudyControls(child,"DDL")
+    ddls[1].Choose(1) ; Automatic
+    StudyButton(child,"Done")
+    StudyWaitModal("Vocabulary Capture · Settings")
+    StudyButton(parent,"Learning profiles...")
+    StudyWaitModal("Vocabulary Capture · Learning profiles")
+    child := _vocabModal
+    StudyButton(child,"New profile")
+    Sleep(100)
+    edits := StudyControls(child,"Edit")
+    edits[1].Value := "Clinical vocabulary", edits[2].Value := "Prioritize precise contextual meanings.", edits[3].Value := "clinical clinical"
+    StudyButton(child,"Save && use")
+    StudyWaitModal("Vocabulary Capture · Settings")
+    StudyButton(parent,"Save")
+    start := A_TickCount
+    while IsObject(_vocabModal) {
+        if A_TickCount-start>3000
+            throw Error("Study Settings did not save.")
+        Sleep(25)
+    }
+    _vocabState := VocabLoadState(), study := VocabStudy(_vocabState)
+    Check("two pairs persisted",study["pairs"].Count,2)
+    Check("English-English persisted",study["pairs"]["English"],"English")
+    Check("automatic persisted",study["mode"],"Automatic")
+    Check("custom profile persisted",study["active"],"Clinical vocabulary")
+    Check("profile prompt persisted",study["profiles"][study["active"]]["prompt"],"Prioritize precise contextual meanings.")
+    Check("profile tags deduplicated",VocabStudyTags(study["profiles"][study["active"]]).Length,2)
+    Check("settings save makes no AI calls",Stats()["ai"],before)
+    Check("settings change invalidates previous results",w["rows"].Length,0)
+    Check("existing German mapping migrated",VocabDestination(_vocabState,"German")["deck"],"Scratch")
+    hasEnglish := true
+    try VocabDestination(_vocabState,"English")
+    catch
+        hasEnglish := false
+    Check("new target never inherits old deck silently",hasEnglish,false)
+    study["destinations"]["English"] := Map("deck","English deck","model","English type","fields",["Word","Meaning","Example","Translation"])
+    testDest := VocabDestination(_vocabState,"English")
+    Check("per-language destination",testDest["deck"],"English deck")
+    Check("copied queue destination includes learning language",testDest["language"],"English")
+    Check("Ask uses configured default rather than question language",VocabStudyRoute(_vocabState,english,true)["target"],"German")
+    Check("image initially uses configured default",VocabStudyRoute(_vocabState,"",false,true)["target"],"German")
+    Check("same-language definition guidance",InStr(VocabAskPrompt("How do I say it?","English","English",VocabFocusInstructions(study)),"same-language paraphrase")>0,true)
+    Check("focus participates in cache key",VocabCacheKey(german,"","","German","English","fixture",1,false,"")!=VocabCacheKey(german,"","","German","English","fixture",1,false,VocabFocusInstructions(study)),true)
+    VocabShow(Map("sentence",german,"selected","Zweifel","verified",true),false,false,false)
+    VocabGenerate(false), WaitAuto()
+    Check("changed profile does not reuse general cache",Stats()["ai"],before+1)
+    Check("focus included in actual request",InStr(Stats()["lastPrompt"],"Prioritize precise contextual meanings.")>0,true)
+    Check("German result language",w["resultLanguage"],"German")
+    VocabShow(Map("sentence",english,"selected","traveler","verified",true),false,false,false)
+    VocabGenerate(false), WaitAuto()
+    Check("English automatically routed",w["resultLanguage"],"English")
+    Check("English-English guidance on wire",InStr(Stats()["lastPrompt"],"same-language paraphrase")>0,true)
+    Check("exact English source retained",w["rows"][1]["example"],english)
+    Check("one extra AI request for new source",Stats()["ai"],before+2)
+    VocabGenerate(false), WaitAuto()
+    Check("same profile/source reuses cache",Stats()["ai"],before+2)
+    _vocabState["autoGenerate"] := true
+    VocabShow(Map("sentence","Gift","selected","Gift","verified",true),false,true,false)
+    WaitAuto()
+    Check("ambiguous verified capture never auto-sends",Stats()["ai"],before+2)
+    Check("language uncertainty visible",InStr(w["status"].Text,"Language uncertain")>0,true)
+    ; A verified subtitle may join sentence punctuation directly to the
+    ; following English one-letter pronoun. Route detection must abstain
+    ; before any auto-generation request and never rewrite captured text.
+    mixedNoSpace := "Ich habe das Buch gestern gelesen.I am very tired."
+    VocabShow(Map("sentence",mixedNoSpace,"selected","Buch","verified",true),false,true,false)
+    WaitAuto()
+    Check("one-letter mixed boundary never auto-sends",Stats()["ai"],before+2)
+    Check("one-letter mixed boundary retains exact original",w["source"].Value,mixedNoSpace)
+    Check("one-letter mixed boundary requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
+    study["pairs"].Delete("English")
+    VocabShow(Map("sentence",english,"selected","traveler","verified",true),false,true,false)
+    WaitAuto()
+    Check("single enabled pair still abstains for disabled English",Stats()["ai"],before+2)
+    study["mode"] := "German"
+    Check("explicit fixed override available",VocabStudyRoute(_vocabState,english)["target"],"German")
+    _vocabState["autoGenerate"] := false
+    CheckStaleMappingSettings(w)
+}
+
+CheckMixedSentences() {
+    german := ["Ich habe das Buch gestern gelesen.","Die Pflegekraft versorgt die Wunde und achtet auf die Vitalzeichen.",
+        "Wir gehen heute Abend gemeinsam ins Kino.","Das Wetter war gestern besonders schön.","Meine Schwester arbeitet in einem Krankenhaus.",
+        "Morgen beginnt der Unterricht schon um acht Uhr.","Ich freue mich auf deinen Besuch.","Unsere Nachbarn haben einen kleinen Garten.",
+        "Der Zug fährt in zehn Minuten ab.","Sie hat ihre Hausaufgaben rechtzeitig erledigt.","Wir sollten das Gespräch morgen fortsetzen.",
+        "Die Kinder spielten den ganzen Nachmittag im Park."]
+    english := ["We can talk later.","The weary traveler bade his companions farewell and set forth ere dawn.",
+        "Please take the extra cost into account before you make up your mind.","The doctor explained the results to the patient.",
+        "She found her keys in the kitchen this morning.","We should leave before the storm arrives.","He wanted to finish his work before dinner."]
+    for _, de in german
+        for _, en in english {
+            Check("mixed sentence routing abstains DE→EN",VocabDetectLanguage(de " " en),"")
+            Check("mixed sentence routing abstains EN→DE",VocabDetectLanguage(en " " de),"")
+        }
+    Check("missing space between mixed sentences abstains",VocabDetectLanguage(german[1] english[1]),"")
+    left := "Ich habe das Buch gestern gelesen", right := "I am very tired."
+    Check("German constituent independently confident",VocabDetectLanguage(left "."),"German")
+    Check("English one-letter constituent independently confident",VocabDetectLanguage(right),"English")
+    for mark in [".","!","?"]
+        Check("missing space before I after " mark " abstains",VocabDetectLanguage(left mark right),"")
+    second := "A new plan will help us tomorrow."
+    Check("English A constituent independently confident",VocabDetectLanguage(second),"English")
+    Check("missing space before A abstains",VocabDetectLanguage(left "." second),"")
+    Check("same-language English with missing space before I stays English",VocabDetectLanguage("The weary traveler bade his companions farewell.I am very tired."),"English")
+    Check("same-language English abbreviation with missing space stays English",VocabDetectLanguage("Dr.Ian explained the results to the patient. I am very tired."),"English")
+    Check("same-language German pair still routes",VocabDetectLanguage(german[1] " " german[2]),"German")
+    Check("same-language English pair still routes",VocabDetectLanguage(english[2] " " english[3]),"English")
+}
+
+CheckStaleMappingSettings(w) {
+    global _vocabState,_vocabModal
+    state := _vocabState, study := VocabStudyDraft(state), study["pairs"]["English"] := "English"
+    stale := Map("deck","Scratch","model","Deleted type","fields",["Word","Meaning","Example","Translation"])
+    valid := Map("deck","English deck","model","English type","fields",["Word","Meaning","Example","Translation"])
+    study["destinations"]["German"] := stale, study["destinations"]["English"] := valid
+    g := Gui("+Owner" w["gui"].Hwnd,"Disposable mapping catalog")
+    dl := UIThemeDropDown(g,"xm w220",["German","English"])
+    dl.Choose(1)
+    deck := UIThemeDropDown(g,"xm w220",["Scratch","English deck"])
+    model := UIThemeDropDown(g,"xm w220",["English type"])
+    fields := []
+    Loop 4
+        fields.Push(UIThemeDropDown(g,"xm w220",[]))
+    data := Map("gui",g,"studyDraft",study,"mappingLanguage",dl,"mappingTarget","German","mappingWarnings",Map(),
+        "decks",["Scratch","English deck"],"models",["English type"],"fieldCatalog",Map("English type",valid["fields"]),
+        "deck",deck,"model",model,"fields",fields,"notice",g.AddText("xm w420 h40",""),"studySummary",g.AddText("xm w420",""),"loaded",true,
+        "autoGenerate",VocabAddAutoGenerateOption(g,state),"autoCorrectSource",VocabAddAutoCorrectOption(g,state))
+    _vocabModal := g, w["gui"].Opt("+Disabled")
+    g.Show()
+    VocabShowMapping(data,stale)
+    Check("deleted model selection unavailable",model.Text,"")
+    VocabLanguageSettings(data)
+    StudyWaitModal("Vocabulary Capture · Language pairs")
+    StudyButton(_vocabModal,"Cancel")
+    StudyWaitModal("Disposable mapping catalog")
+    dl.Choose(2)
+    VocabSwitchMappingLanguage(data)
+    Check("stale mapping cannot block switching",data["mappingTarget"],"English")
+    Check("valid second language model restored",model.Text,"English type")
+    Check("valid second language field restored",fields[1].Text,"Word")
+    Check("stale mapping kept",study["destinations"]["German"]["model"],"Deleted type")
+    dl.Choose(1), VocabSwitchMappingLanguage(data)
+    VocabSaveSettings(data,state)
+    Check("stale mapping does not block saving Settings",IsObject(_vocabModal),false)
+    saved := VocabStudy(VocabLoadState())
+    Check("both independent pairs saved despite stale mapping",saved["pairs"].Count,2)
+    Check("stale saved mapping preserved",saved["destinations"]["German"]["model"],"Deleted type")
+    Check("valid second mapping preserved",saved["destinations"]["English"]["model"],"English type")
+}
+
+StudyControls(g,type) {
+    result := []
+    for ctrl in g
+        if ctrl.Type=type
+            result.Push(ctrl)
+    return result
+}
+
+StudyButton(g,label) {
+    for ctrl in g
+        if ctrl.Type="Button" && ctrl.Text=label {
+            PostMessage(0xF5,0,0,ctrl.Hwnd)
+            return
+        }
+    throw Error("Missing Settings button: " label)
+}
+
+StudyWaitModal(title) {
+    global _vocabModal
+    start := A_TickCount
+    while !IsObject(_vocabModal) || WinGetTitle("ahk_id " _vocabModal.Hwnd)!=title {
+        if A_TickCount-start>3000
+            throw Error("Settings modal did not open: " title)
+        Sleep(25)
+    }
 }

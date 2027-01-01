@@ -1,5 +1,6 @@
 ﻿; Vocabulary.ahk - reusable native AHK window.
 #Include %A_LineFile%\..\VocabularyImage.ahk
+#Include %A_LineFile%\..\VocabularyStudySettings.ahk
 global _vocabMenuHandler := VocabFromMenu
 global _vocabAskMenuHandler := VocabAskFromMenu
 global _vocabWindow := ""
@@ -161,6 +162,9 @@ VocabOpenCapture(source, ask, newCapture, activate) {
     w["source"].Value := source.Get("sentence", w["drafts"].Get(ask ? "ask" : "mine", ""))
     w["resultSource"] := ""
     w["resultEffective"] := ""
+    w["resultLanguage"] := ""
+    w["generationRoute"] := ""
+    w["imageRetry"] := ""
     w["correctedButton"].Visible := false
     w["selected"] := source.Get("selected", "")
     w["verified"] := source.Get("verified", false)
@@ -168,7 +172,8 @@ VocabOpenCapture(source, ask, newCapture, activate) {
     w["rows"] := []
     w["exampleVariants"] := Map()
     w["rowEdits"] := Map()
-    w["language"].Text := state["target"] "  →  " state["translation"]
+    ; Language and learning profile controls live only in Settings.
+    w["language"].Visible := false
     w["status"].Text := ask ? "Describe a situation or ask how to say something. Generate when ready."
         : (source.Get("blocked", false) ? "Protected or oversized selection. Paste text manually."
         : (w["verified"] ? "Sentence recovered. Ready to mine." : "Review the original text before generating."))
@@ -259,7 +264,7 @@ VocabBuildWindow() {
     g.SetFont("s16 Bold")
     heading := g.AddText("x18 y14 w277 h30", "Mine vocabulary")
     g.SetFont("s10 Norm")
-    language := g.AddText("x18 y48 w490 h22", "")
+    language := g.AddText("x18 y48 w490 h22 Hidden", "")
     modeButton := g.AddButton("x340 y16 w158 h32", "Ask && Mine")
     settings := g.AddButton("x506 y16 w88 h32", "Settings")
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
@@ -299,7 +304,7 @@ VocabBuildWindow() {
         "cellEditor", cellEditor, "cellEdit", "", "rowEdits", Map(),
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
-        "ask", false, "resultSource", "", "resultEffective", "", "captureRevision", 0, "preparedSource", "", "correctionNext", "", "correctedButton", correctedButton, "imageButton", imageButton, "selectedButton", selectedButton, "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
+        "ask", false, "resultSource", "", "resultEffective", "", "resultLanguage", "", "generationRoute", "", "imageRetry", "", "captureRevision", 0, "preparedSource", "", "correctionNext", "", "correctedButton", correctedButton, "imageButton", imageButton, "selectedButton", selectedButton, "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
         "layout", Map("width", 710, "height", 730, "weights", [0.45, 0.20, 0.35], "positions", Map(), "columnWidth", 0, "shown", false, "drag", ""))
     modeButton.OnEvent("Click", VocabSwitchMode)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
@@ -351,7 +356,7 @@ VocabPaneMinima() => [78, 56, 64]
 
 VocabPaneHeights(height, weights) {
     mins := VocabPaneMinima()
-    extra := Max(0, height - 383 - mins[1] - mins[2] - mins[3])
+    extra := Max(0, height - 361 - mins[1] - mins[2] - mins[3])
     first := Max(0, Min(extra, Round(extra * weights[1])))
     second := Max(0, Min(extra - first, Round(extra * weights[2])))
     return [mins[1] + first, mins[2] + second, mins[3] + extra - first - second]
@@ -401,23 +406,22 @@ VocabApplyLayout(w, width, height, panes := unset) {
     margin := 18, contentW := width - 2*margin
     exportX := width - margin - 92, settingsX := exportX - 6 - 88, modeX := settingsX - 6 - 158
     VocabMove(w, "heading", margin, 14, modeX - margin - 8, 30)
-    VocabMove(w, "language", margin, 48, contentW, 22)
     VocabMove(w, "modeButton", modeX, 16, 158, 32)
     VocabMove(w, "settingsButton", settingsX, 16, 88, 32)
     VocabMove(w, "exportButton", exportX, 16, 92, 32)
-    VocabMove(w, "sourceLabel", margin, 76, 146, 20)
-    VocabMove(w, "imageButton", margin + 146, 70, 116, 25)
-    VocabMove(w, "selectedButton", margin + 268, 70, 128, 25)
-    VocabMove(w, "correctedButton", width - margin - 160, 70, 160, 25)
-    VocabMove(w, "source", margin, 98, contentW, 80)
-    VocabMove(w, "generate", margin, 187, 132, 33)
-    VocabMove(w, "regenerate", 158, 187, 116, 33)
+    VocabMove(w, "sourceLabel", margin, 54, 146, 20)
+    VocabMove(w, "imageButton", margin + 146, 48, 116, 25)
+    VocabMove(w, "selectedButton", margin + 268, 48, 128, 25)
+    VocabMove(w, "correctedButton", width - margin - 160, 48, 160, 25)
+    VocabMove(w, "source", margin, 76, contentW, 80)
+    VocabMove(w, "generate", margin, 165, 132, 33)
+    VocabMove(w, "regenerate", 158, 165, 116, 33)
     enrichX := width - margin - 148
-    VocabMove(w, "request", 282, 189, enrichX - 282 - 8, 30)
-    VocabMove(w, "enrich", enrichX, 187, 148, 33)
-    VocabMove(w, "status", margin, 227, contentW - 96, 23)
-    VocabMove(w, "statusDetails", width - margin - 88, 226, 88, 24)
-    listY := 251
+    VocabMove(w, "request", 282, 167, enrichX - 282 - 8, 30)
+    VocabMove(w, "enrich", enrichX, 165, 148, 33)
+    VocabMove(w, "status", margin, 205, contentW - 96, 23)
+    VocabMove(w, "statusDetails", width - margin - 88, 204, 88, 24)
+    listY := 229
     VocabMove(w, "list", margin, listY, contentW, panes[1])
     if layout["columnWidth"] != contentW {
         usable := contentW - 25
@@ -575,6 +579,7 @@ VocabInvalidateSource() {
     VocabCancelPendingAuto(w)
     w["captureRevision"]++
     w["preparedSource"] := ""
+    w["generationRoute"] := ""
     VocabCancelCorrectionContinuation(w)
     if w["rows"].Length && !VocabRowsCurrent(w) {
         VocabEndCellEdit(w, false)
@@ -605,7 +610,7 @@ VocabRowStatuses(w) {
     dest := ""
     try {
         state := VocabEnsureState()
-        dest := VocabDestination(state)
+        dest := VocabDestination(state,w.Get("resultLanguage",""))
     }
     for index, _ in w["rows"] {
         row := IsObject(dest) ? VocabFindQueueRow(state, VocabEffectiveEntry(w, index), dest) : ""
@@ -821,7 +826,7 @@ VocabApplyCellEdit(w, row, key, value, saver := VocabSaveState) {
         VocabValidateEntry(next)
         ; If this exact draft was already pending, replace that unsent queue
         ; snapshot atomically. Never mutate confirmed or uncertain receipts.
-        VocabRetargetPending(VocabEnsureState(), current, next, saver)
+        VocabRetargetPending(VocabEnsureState(), current, next, saver, w.Get("resultLanguage",""))
     } catch as e {
         w["status"].Text := "Edit not saved: " e.Message
         return false
@@ -837,9 +842,9 @@ VocabApplyCellEdit(w, row, key, value, saver := VocabSaveState) {
     return true
 }
 
-VocabRetargetPending(state, current, next, saver) {
+VocabRetargetPending(state, current, next, saver, language := "") {
     dest := ""
-    try dest := VocabDestination(state)
+    try dest := VocabDestination(state,language)
     if !IsObject(dest)
         return
     old := VocabFindQueueRow(state, current, dest)
@@ -847,6 +852,7 @@ VocabRetargetPending(state, current, next, saver) {
         return
     if old["status"] != "pending"
         throw Error("Check Anki for this uncertain export before editing.")
+    VocabValidateLanguageConflict(state,next,dest)
     replacement := VocabFindQueueRow(state, next, dest)
     queue := state["queue"]
     updated := queue.Clone()
@@ -855,7 +861,7 @@ VocabRetargetPending(state, current, next, saver) {
             if IsObject(replacement)
                 updated.RemoveAt(index)
             else
-                updated[index] := Map("entry", next, "destination", dest, "status", "pending")
+                updated[index] := Map("entry", next, "destination", old["destination"], "status", "pending")
             break
         }
     state["queue"] := updated
@@ -985,14 +991,32 @@ VocabGenerate(manual, forceRefresh := false) {
         w["status"].Text := ask ? "Enter a question or situation (up to 1,800 characters)." : "Enter the original text (up to 4,000 characters)."
         return
     }
+    ; After OCR needs a text-only retry, Generate retains the explicit word
+    ; across empty/error results. Clearing or replacing the field is explicit.
+    if !ask && w.Get("imageRetry","")!="" {
+        w["imageRetry"] := Trim(w["request"].Value)
+        if w["imageRetry"]!=""
+            manual := true
+    }
     requested := manual ? Trim(w["request"].Value) : ""
     if manual && (requested = "" || StrLen(requested) > 300) {
         w["status"].Text := "Type a word or phrase to enrich in this text."
         return
     }
+    route := w.Get("generationRoute","")
+    if !IsObject(route) || StrCompare(route.Get("source",""),source,true)!=0 || route.Get("ask",!ask)!=ask || route.Get("state","")!=state {
+        route := VocabStudyRoute(state,source,ask)
+        route["source"] := source, route["ask"] := ask, route["state"] := state
+        w["generationRoute"] := route
+    }
+    if route["target"]="" {
+        w["status"].Text := "Language uncertain or not enabled. Choose a learning language in Settings."
+        return
+    }
+    w["generationRoute"] := route
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
     job := Map("original", source, "requested", requested, "selected", w["selected"], "manual", manual, "force", forceRefresh,
-        "ask", ask, "mode", mode, "target", state["target"], "translation", state["translation"], "config", GetConfigGeneration(), "revision", w["captureRevision"])
+        "ask", ask, "mode", mode, "target", route["target"], "translation", route["translation"], "focus",route["focus"], "config", GetConfigGeneration(), "revision", w["captureRevision"])
     if !ask && VocabAutoCorrectEnabled(state) {
         key := VocabJson([source, job["target"], job["translation"], mode, job["config"]])
         job["correctionKey"] := key
@@ -1236,7 +1260,10 @@ VocabCurrentProofreadingFailure(w) {
     if !VocabAutoCorrectEnabled(state)
         return ""
     mode := GetSetting("vocabulary_capture","mode",GetSetting("settings","default_mode"))
-    key := VocabJson([Trim(w["source"].Value),state["target"],state["translation"],mode,GetConfigGeneration()])
+    route := w.Get("generationRoute","")
+    if !IsObject(route)
+        return ""
+    key := VocabJson([Trim(w["source"].Value),route["target"],route["translation"],mode,GetConfigGeneration()])
     return StrCompare(prepared["key"],key,true)=0 ? prepared : ""
 }
 
@@ -1321,21 +1348,21 @@ VocabMinePrepared(w, job, effective) {
     source := job["original"], ask := job["ask"], manual := job["manual"], requested := job["requested"]
     ; Do not send an anchor that is no longer present in the corrected source.
     selected := !ask && job["selected"] != "" && InStr(effective, job["selected"], true) ? job["selected"] : ""
-    key := VocabCacheKey(effective, selected, requested, job["target"], job["translation"], job["mode"], job["config"], ask)
+    key := VocabCacheKey(effective, selected, requested, job["target"], job["translation"], job["mode"], job["config"], ask, job.Get("focus",""))
     rejected := 0
     cached := job["force"] ? "" : VocabCacheGet(_vocabCache, key, &rejected)
     if IsObject(cached) {
         w["pending"] := false
         w["cancel"].Enabled := false
-        VocabAcceptRows(w, cached, manual, source, true, ask, rejected, effective)
+        VocabAcceptRows(w, cached, manual, source, true, ask, rejected, effective,job["target"])
         return
     }
-    prompt := ask ? VocabAskPrompt(effective, job["target"], job["translation"]) : VocabPrompt(effective, job["target"], job["translation"], requested, selected)
+    prompt := ask ? VocabAskPrompt(effective, job["target"], job["translation"], job.Get("focus","")) : VocabPrompt(effective, job["target"], job["translation"], requested, selected, job.Get("focus",""))
     status := ask ? (job["force"] ? "Regenerating expressions..." : "Generating expressions...")
         : (job["force"] ? "Regenerating vocabulary..." : "Generating vocabulary...")
     if IsObject(VocabCurrentProofreadingFailure(w))
         status := "Proofreading skipped. Mining original text..."
-    VocabStartRequest(w, job["mode"], prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask, effective, job["revision"]), , VocabMiningFailure.Bind(w,job))
+    VocabStartRequest(w, job["mode"], prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask, effective, job["revision"],job["target"]), , VocabMiningFailure.Bind(w,job))
 }
 
 VocabMiningFailure(w,job,reason) {
@@ -1367,7 +1394,10 @@ VocabGenerateExample(*) {
     mode := GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode"))
     lexical := original.Clone()
     lexical["meaning"] := VocabEffectiveEntry(w, selected[1])["meaning"]
-    prompt := VocabNewExamplePrompt(lexical, w["resultEffective"], state["target"], state["translation"], previous)
+    study := VocabStudy(state), language := w.Get("resultLanguage",VocabStudyFixed(study))
+    if language="" || !study["pairs"].Has(language)
+        return
+    prompt := VocabNewExamplePrompt(lexical, w["resultEffective"], language, study["pairs"][language], previous,VocabFocusInstructions(study))
     VocabStartRequest(w, mode, prompt, source, "Generating new example...", VocabNewExampleResult.Bind(w, original, source, w["ask"], previous, lexical))
 }
 
@@ -1456,7 +1486,7 @@ VocabCheckGeneration() {
     }
 }
 
-VocabResult(w, source, requested, key, manual, ask, effective, revision, text, truncated) {
+VocabResult(w, source, requested, key, manual, ask, effective, revision, language, text, truncated) {
     global _vocabCache
     w["pending"] := false
     w["cancel"].Enabled := false
@@ -1468,25 +1498,33 @@ VocabResult(w, source, requested, key, manual, ask, effective, revision, text, t
             entries := VocabClosestEntries(entries, requested)
         VocabCachePut(_vocabCache, key, entries, rejected)
         if w["captureRevision"] = revision
-            VocabAcceptRows(w, entries, manual, source, false, ask, rejected, effective)
+            VocabAcceptRows(w, entries, manual, source, false, ask, rejected, effective,language)
     } catch as e {
         w["status"].Text := "No usable response: " e.Message
     } finally VocabShowDetails()
 }
 
-VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejected := 0, effective := unset) {
+VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejected := 0, effective := unset, language := "") {
     if !IsSet(effective)
         effective := source
     if w["ask"] != ask || StrCompare(Trim(w["source"].Value), source, true) != 0 {
         w["status"].Text := "Input changed; result cached. Generate for the current text."
         return
     }
+    if language=""
+        language := VocabStudyRoute(VocabEnsureState(),source,ask)["target"]
+    if language="" {
+        w["status"].Text := "Choose a learning language in Settings."
+        return
+    }
+    if manual && entries.Length
+        w["imageRetry"] := ""
     if manual {
         ; Merge into the existing results for the same source; replace matching row.
         merged := []
         for _, entry in entries
             merged.Push(entry)
-        for _, old in (VocabRowsCurrent(w) && StrCompare(w["resultEffective"], effective, true) = 0 ? w["rows"] : []) {
+        for _, old in (VocabRowsCurrent(w) && w.Get("resultLanguage",language)=language && StrCompare(w["resultEffective"], effective, true) = 0 ? w["rows"] : []) {
             exists := false
             oldExpression := VocabEntryWithEdits(w, old, old)["expression"]
             for _, entry in entries {
@@ -1513,6 +1551,7 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejec
     w["rowEdits"] := retainedEdits
     w["resultSource"] := source
     w["resultEffective"] := effective
+    w["resultLanguage"] := language
     corrected := !ask && StrCompare(source, effective, true) != 0
     w["correctedButton"].Visible := corrected
     detail := rejected ? rejected " invalid entr" (rejected = 1 ? "y" : "ies") " skipped; regenerate for more." : "Double-click a word or meaning to edit."
@@ -1537,6 +1576,7 @@ VocabEscape(g) {
 }
 
 VocabRequestCancelled(w) {
+    w["imageRetry"] := ""
     w["pending"] := false
     w["cancel"].Enabled := false
     w["status"].Text := "Request cancelled. Previous results kept."
@@ -1546,6 +1586,7 @@ VocabRequestCancelled(w) {
 VocabCancel() {
     global _activeRequestContext, _vocabWindow
     if IsObject(_vocabWindow) && VocabCancelCorrectionContinuation(_vocabWindow) {
+        _vocabWindow["imageRetry"] := ""
         _vocabWindow["status"].Text := "Request cancelled. Previous results kept."
         VocabShowDetails()
         return
@@ -1569,23 +1610,35 @@ VocabAddSelectedWith(caller) {
         return
     _vocabBusy := true
     VocabShowDetails()
-    added := 0, skipped := 0, rejected := 0, uncertain := 0, pending := 0
-    batch := [], details := ""
+    added := 0, skipped := 0, rejected := 0, uncertain := 0, pending := 0, conflicts := 0
+    batch := [], details := "", conflictDetail := ""
     try {
-        state := VocabEnsureState(), dest := VocabDestination(state)
+        state := VocabEnsureState(), dest := VocabDestination(state,w.Get("resultLanguage",""))
         ; Snapshot exactly the highlighted entries from the reviewed source.
         if !VocabRowsCurrent(w)
             throw Error(w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again.")
-        originalQueue := state["queue"].Clone()
+        originalQueue := state["queue"].Clone(), queueChanged := false
         try {
             for _, index in selected {
                 entry := VocabEffectiveEntry(w, index)
+                try VocabValidateLanguageConflict(state,entry,dest)
+                catch VocabLanguageConflictError as e {
+                    conflicts++
+                    conflictDetail := e.Message
+                    continue
+                }
                 row := VocabFindQueueRow(state, entry, dest)
                 if !IsObject(row) {
                     if state["queue"].Length >= 500
                         throw Error("Export list is full. Clear completed entries.")
                     row := Map("entry", entry, "destination", dest, "status", "pending")
                     state["queue"].Push(row)
+                    queueChanged := true
+                } else if row["status"]="pending" {
+                    replacement := VocabRetagPending(state,row,dest)
+                    if replacement!=row
+                        queueChanged := true
+                    row := replacement
                 }
                 if row["status"] = "added"
                     skipped++
@@ -1594,8 +1647,8 @@ VocabAddSelectedWith(caller) {
                 else
                     batch.Push(row)
             }
-            ; Persist every new pending row once before the first Anki mutation.
-            if originalQueue.Length != state["queue"].Length
+            ; Persist every new/retagged pending row once before the first Anki mutation.
+            if queueChanged
                 VocabSaveState(state)
         } catch as e {
             state["queue"] := originalQueue
@@ -1626,11 +1679,14 @@ VocabAddSelectedWith(caller) {
         w["status"].Text := (added ? Chr(0x2713) " " : "") added " added"
             . (skipped ? ", " skipped " already added" : "")
             . (rejected ? ", " rejected " rejected" : "")
+            . (conflicts ? ", " conflicts " language conflict" (conflicts=1?"":"s") : "")
             . (uncertain ? ", " uncertain " uncertain" : "")
             . (pending ? ", " pending " pending" : "")
             . ((rejected || uncertain || pending) ? " - see Export list" : " to Anki.")
         if details != "" && (pending || uncertain)
             w["status"].Text .= ": " SubStr(details, 1, 120)
+        if conflicts
+            w["status"].Text .= " " SubStr(conflictDetail,1,160)
     } catch as e {
         w["status"].Text := "Not confirmed added: " e.Message
         MsgBox(e.Message, "Vocabulary Capture")
@@ -1667,33 +1723,39 @@ VocabSettings(*) {
     appearance := UIThemeDropDown(g, "x+12 yp-4 w180", ["System", "Light", "Dark"])
     VocabChoose(appearance, ["System", "Light", "Dark"], savedTheme = "dark" ? "Dark" : (savedTheme = "light" ? "Light" : "System"))
     appearance.OnEvent("Change", (*) => UIThemeSetMode(appearance.Text))
-    g.AddText("xm w480", "Languages")
-    g.AddText("xm", "Target language")
-    target := g.AddEdit("xm w480", state["target"])
-    g.AddText("xm", "Translation language")
-    translation := g.AddEdit("xm w480", state["translation"])
+    study := VocabStudyDraft(state)
+    languages := g.AddButton("xm w232", "Language pairs...")
+    profiles := g.AddButton("x+8 w232", "Learning profiles...")
+    studySummary := g.AddText("xm w480 h40", "")
     g.AddText("xm w480", "AI provider: " GetSetting("vocabulary_capture", "mode", GetSetting("settings", "default_mode")) " (shared AI Tools settings)")
     autoGenerate := VocabAddAutoGenerateOption(g, state)
     autoCorrect := VocabAddAutoCorrectOption(g, state)
     ; Managed in the existing settings; action applies immediately and does
     ; not modify the language, provider settings, deck or export queue.
     VocabChromeSettingsControls(g)
-    g.AddText("xm", "Anki deck")
-    deck := UIThemeDropDown(g, "xm w480", [])
-    g.AddText("xm", "Existing Anki note type")
-    model := UIThemeDropDown(g, "xm w480", [])
+    g.AddText("xm w180", "Anki destination language")
+    mappingLanguage := UIThemeDropDown(g, "x+8 yp-4 w292", [])
+    g.AddText("xm w180", "Anki deck")
+    deck := UIThemeDropDown(g, "x+8 yp-4 w292", [])
+    g.AddText("xm w180", "Existing Anki note type")
+    model := UIThemeDropDown(g, "x+8 yp-4 w292", [])
     fields := []
     for _, label in ["Word or phrase", "Meaning", "Example sentence", "Sentence translation"] {
-        g.AddText("xm", label)
-        fields.Push(UIThemeDropDown(g, "xm w480", []))
+        g.AddText("xm w180", label)
+        fields.Push(UIThemeDropDown(g, "x+8 yp-4 w292", []))
     }
     notice := g.AddText("xm w480 h40", "Connect to Anki Desktop to load decks and fields.")
     refresh := g.AddButton("xm w135", "Refresh from Anki")
     save := g.AddButton("x+8 w120 Default", "Save")
     close := g.AddButton("x+8 w100", "Cancel")
-    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "appearance", appearance, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
-    refresh.OnEvent("Click", (*) => VocabLoadDestinations(data, state))
-    model.OnEvent("Change", (*) => VocabLoadModelFields(data, state))
+    data := Map("gui", g, "studyDraft",study,"mappingLanguage",mappingLanguage,"studySummary",studySummary,"mappingTarget",VocabStudyFixed(study),"mappingWarnings",Map(),"autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "appearance", appearance, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
+    VocabSettingsSummary(data)
+    VocabChoose(mappingLanguage,VocabMapKeys(study["pairs"]),data["mappingTarget"])
+    languages.OnEvent("Click", (*) => VocabLanguageSettings(data))
+    profiles.OnEvent("Click", (*) => VocabFocusSettings(data))
+    mappingLanguage.OnEvent("Change", (*) => VocabSwitchMappingLanguage(data))
+    refresh.OnEvent("Click", (*) => VocabRefreshStudyDestinations(data))
+    model.OnEvent("Change", (*) => VocabLoadModelFields(data, VocabStudyDestinationDraft(data["studyDraft"],data["mappingTarget"])))
     save.OnEvent("Click", (*) => VocabSaveSettings(data, state))
     close.OnEvent("Click", (*) => VocabCancelSettings(g, savedTheme))
     g.OnEvent("Close", (*) => VocabCancelSettings(g, savedTheme))
@@ -1702,7 +1764,7 @@ VocabSettings(*) {
     _vocabWindow["gui"].Opt("+Disabled")
     UIThemeApply(g, [save])
     g.Show()
-    VocabLoadDestinations(data, state)
+    VocabLoadDestinations(data, VocabStudyDestinationDraft(study,data["mappingTarget"]))
 }
 
 VocabChoose(control, values, desired) {
@@ -1723,10 +1785,9 @@ VocabLoadDestinations(data, state) {
         decks := VocabAnki("deckNames"), models := VocabAnki("modelNames")
         if !(decks is Array) || !(models is Array)
             throw Error("Anki returned an invalid catalog.")
-        VocabChoose(data["deck"], decks, state["deck"])
-        VocabChoose(data["model"], models, state["model"])
+        data["decks"] := decks, data["models"] := models, data["fieldCatalog"] := Map()
         data["loaded"] := true
-        VocabLoadModelFields(data, state)
+        VocabShowMapping(data,state)
     } catch as e {
         data["loaded"] := false
         data["notice"].Text := "Anki not available. Language settings can still be saved."
@@ -1736,9 +1797,13 @@ VocabLoadDestinations(data, state) {
 VocabLoadModelFields(data, state) {
     try {
         model := data["model"].Text
-        fields := model != "" ? VocabAnki("modelFieldNames", Map("modelName", model)) : []
+        catalog := data.Get("fieldCatalog",Map())
+        fields := model="" ? [] : catalog.Has(model) ? catalog[model] : VocabAnki("modelFieldNames", Map("modelName", model))
         if !(fields is Array)
             throw Error("Invalid model fields.")
+        if model!=""
+            catalog[model] := fields
+        data["fieldCatalog"] := catalog
         for i, control in data["fields"] {
             desired := model = state["model"] ? state["fields"][i] : ""
             VocabChoose(control, fields, desired)
@@ -1759,32 +1824,45 @@ VocabCancelSettings(g, savedTheme) {
 VocabSaveSettings(data, state) {
     global _vocabWindow, _vocabState
     try {
-        target := Trim(data["target"].Value), translation := Trim(data["translation"].Value)
-        if target = "" || translation = "" || StrLen(target) > 80 || StrLen(translation) > 80 || InStr(target, Chr(10)) || InStr(translation, Chr(10))
-            throw Error("Enter both languages (up to 80 characters).")
         updated := state.Clone()
+        if data.Has("studyDraft") {
+            VocabSaveMappingDraft(data)
+            study := VocabStudyValidate(data["studyDraft"])
+            updated["study"] := study
+            updated["legacyLanguage"] := state.Get("legacyLanguage",state["target"])
+            target := VocabStudyFixed(study), translation := study["pairs"][target]
+            for key, value in VocabStudyDestinationDraft(study,target)
+                updated[key] := value
+        } else {
+            ; Compatibility with existing single-pair settings fixtures.
+            target := Trim(data["target"].Value), translation := Trim(data["translation"].Value)
+            if !VocabLanguageName(target) || !VocabLanguageName(translation)
+                throw Error("Enter both languages (up to 80 characters).")
+            if data["loaded"] && (data["deck"].Text != "" || data["model"].Text != "") {
+                fields := []
+                for _, control in data["fields"]
+                    fields.Push(control.Text)
+                dest := Map("deck", data["deck"].Text, "model", data["model"].Text, "fields", fields)
+                VocabValidateMapping(dest)
+                for key, value in dest
+                    updated[key] := value
+            }
+        }
         updated["target"] := target, updated["translation"] := translation
         updated["autoGenerate"] := data["autoGenerate"].Value = 1
         updated["autoCorrectSource"] := data["autoCorrectSource"].Value = 1
         updated["appearance"] := UIThemeNormalize(data.Has("appearance") ? data["appearance"].Text : state.Get("appearance", "system"))
-        if data["loaded"] && (data["deck"].Text != "" || data["model"].Text != "") {
-            fields := []
-            for _, control in data["fields"]
-                fields.Push(control.Text)
-            dest := Map("deck", data["deck"].Text, "model", data["model"].Text, "fields", fields)
-            VocabValidateMapping(dest)
-            for key, value in dest
-                updated[key] := value
-        }
         VocabSaveState(updated)
         _vocabState := updated
         UIThemeSetMode(updated["appearance"])
-        _vocabWindow["language"].Text := target "  →  " translation
-        if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0
+        if StrCompare(VocabJson(VocabStudy(updated)),VocabJson(VocabStudy(state)),true)!=0
             || (!_vocabWindow["ask"] && VocabAutoCorrectEnabled(updated) != VocabAutoCorrectEnabled(state)) {
             _vocabWindow["captureRevision"]++
             _vocabWindow["preparedSource"] := ""
             _vocabWindow["resultEffective"] := ""
+            _vocabWindow["resultLanguage"] := ""
+            _vocabWindow["generationRoute"] := ""
+            _vocabWindow["status"].Text := "Settings changed. Generate from the current text."
             _vocabWindow["correctedButton"].Visible := false
             _vocabWindow["rows"] := []
             _vocabWindow["exampleVariants"] := Map()
@@ -1792,6 +1870,8 @@ VocabSaveSettings(data, state) {
             VocabRenderRows()
         }
         VocabCloseModal(data["gui"])
+        if data.Has("mappingWarnings") && data["mappingWarnings"].Count
+            _vocabWindow["status"].Text := "Settings saved. Incomplete or unavailable Anki mappings kept unchanged."
     } catch as e
         data["notice"].Text := e.Message
 }
