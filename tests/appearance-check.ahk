@@ -58,6 +58,13 @@ try {
     if beforeDark != "contrast" {
         Check("real dark list view background", SendMessage(0x1000,0,0,w["list"].Hwnd), UIThemeRgb(UIThemeColors("dark")["input"]))
         Check("real dark list view text", SendMessage(0x1023,0,0,w["list"].Hwnd), UIThemeRgb(UIThemeColors("dark")["text"]))
+        listHwnd := w["list"].Hwnd
+        headerHwnd := SendMessage(0x101F,0,0,listHwnd)
+        CheckPaletteRegion(headerHwnd,"actual report header",UIThemeColors("dark")["surface"])
+        rowRc := Buffer(16,0)
+        Check("native selected row bounds",SendMessage(0x100E,0,rowRc.Ptr,listHwnd),1)
+        CheckPaletteRegion(listHwnd,"actual selected row",UIThemeColors("dark")["selected"],rowRc)
+
         if w["rich"] {
             cf := Buffer(92,0), NumPut("UInt",92,cf)
             SendMessage(0x43A,1,cf.Ptr,w["example"].Hwnd)
@@ -80,6 +87,9 @@ try {
     ; Verify the actual push-button custom draw operation renders the palette
     ; to a native HDC without replacing native button style or its Click event.
     testGui := Gui(,"Appearance fixture"), button := testGui.AddButton("w140 h35 Default","Generate")
+    secondary := testGui.AddButton("w140 h35","Regenerate")
+    combo := UIThemeDropDown(testGui,"w230",["System","Light","Dark"])
+    combo.Choose(1)
     autoGenerate := VocabAddAutoGenerateOption(testGui,VocabNewState())
     autoCorrect := VocabAddAutoCorrectOption(testGui,VocabNewState())
     disclosures := []
@@ -116,6 +126,20 @@ try {
     SendMessage(0xF5,0,0,button.Hwnd),Sleep(50) ; BM_CLICK
     Check("native Click event still works",appearanceClicks,1)
     if UIThemeEffective() != "contrast" {
+        CheckPaletteRegion(button.Hwnd,"actual primary button",UIThemeColors("dark")["primary"])
+        SendMessage(0x200,0,0x00050005,secondary.Hwnd) ; native WM_MOUSEMOVE
+        CheckPaletteRegion(secondary.Hwnd,"actual hovered secondary button",UIThemeColors("dark")["hover"])
+        SendMessage(0x2A3,0,0,secondary.Hwnd) ; leave
+        CheckPaletteRegion(combo.Hwnd,"actual closed dropdown",UIThemeColors("dark")["input"])
+        Check("native dropdown preserves selection",combo.Text,"System")
+        combo.Choose(3)
+        Check("native dropdown selection changes",combo.Text,"Dark")
+        CheckPaletteRegion(combo.Hwnd,"changed dropdown",UIThemeColors("dark")["input"])
+        CheckOwnerDrawCombo(combo,testGui)
+        UIThemeSetMode("light")
+        Check("dropdown selection preserved on light",combo.Text,"Dark")
+        UIThemeSetMode("dark")
+        Check("dropdown selection preserved on dark",combo.Text,"Dark")
         CheckRenderedContrast(autoGenerate, "auto-generate checkbox", true)
         CheckRenderedContrast(autoCorrect, "auto-fix checkbox", true)
         for i, disclosure in disclosures
@@ -132,7 +156,7 @@ try {
     Loop 15 {
         UIThemeSetMode(A_Index & 1 ? "light" : "dark")
         temp := Gui(,"Theme cycle")
-        temp.AddText("","Label"), temp.AddEdit("w120","Text"), temp.AddButton("","OK")
+        temp.AddText("","Label"), temp.AddEdit("w120","Text"), temp.AddButton("","OK"), UIThemeDropDown(temp,"w120",["A","B"])
         UIThemeApply(temp),temp.Show("Hide"),temp.Destroy()
     }
     Sleep(50)
@@ -222,4 +246,64 @@ LinearChannel(x) {
 ContrastRatio(a,b) {
     a := Luminance(a), b := Luminance(b)
     return (Max(a,b)+0.05)/(Min(a,b)+0.05)
+}
+
+
+; Paint the actual native control (not just palette values), then verify the
+; requested dark background and foreground together over its visible region.
+CheckPaletteRegion(hwnd,label,rgb,region := unset) {
+    bounds := Buffer(16,0)
+    DllCall("GetClientRect","ptr",hwnd,"ptr",bounds)
+    width := NumGet(bounds,8,"Int"), height := NumGet(bounds,12,"Int")
+    dc := DllCall("gdi32\CreateCompatibleDC","ptr",0,"ptr")
+    bmp := DllCall("gdi32\CreateBitmap","int",width,"int",height,"uint",1,"uint",32,"ptr",0,"ptr")
+    old := DllCall("gdi32\SelectObject","ptr",dc,"ptr",bmp,"ptr")
+    try {
+        DllCall("FillRect","ptr",dc,"ptr",bounds,"ptr",UIThemeBrush(0xFF00FF))
+        SendMessage(0x318,dc,0xC,hwnd)
+        if !IsSet(region)
+            region := bounds
+        CheckPalettePixels(dc,label,rgb,region,width,height)
+    } finally {
+        DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
+        DllCall("gdi32\DeleteObject","ptr",bmp),DllCall("gdi32\DeleteDC","ptr",dc)
+    }
+}
+CheckPalettePixels(dc,label,rgb,region,width,height) {
+    left := Max(2,NumGet(region,0,"Int")+2), top := Max(2,NumGet(region,4,"Int")+2)
+    right := Min(width-2,NumGet(region,8,"Int")-2), bottom := Min(height-2,NumGet(region,12,"Int")-2)
+    color := UIThemeRgb(rgb), matches := 0, readable := 0, ratios := Map()
+    Loop Max(0,bottom-top) {
+        y := top+A_Index-1
+        Loop Max(0,right-left) {
+            pixel := DllCall("gdi32\GetPixel","ptr",dc,"int",left+A_Index-1,"int",y,"uint")
+            if pixel=color
+                matches++
+            else if pixel!=0xFFFFFFFF && pixel!=UIThemeRgb(0xFF00FF) {
+                if !ratios.Has(pixel)
+                    ratios[pixel] := Luminance(pixel)>Luminance(color) && ContrastRatio(pixel,color)>=4.5
+                if ratios[pixel]
+                    readable++
+            }
+        }
+    }
+    Check(label " dark background",matches>(right-left)*(bottom-top)*0.45,true)
+    Check(label " readable text pixels",readable>=8,true)
+    FileAppend(label " rendered " matches " palette background pixels and " readable " readable foreground pixels.`n","*")
+}
+CheckOwnerDrawCombo(combo,g) {
+    dc := DllCall("gdi32\CreateCompatibleDC","ptr",0,"ptr")
+    bmp := DllCall("gdi32\CreateBitmap","int",230,"int",35,"uint",1,"uint",32,"ptr",0,"ptr")
+    old := DllCall("gdi32\SelectObject","ptr",dc,"ptr",bmp,"ptr")
+    try {
+        data := Buffer(A_PtrSize=8?64:48,0), rcOffset := A_PtrSize=8?40:28
+        NumPut("UInt",3,"UInt",DllCall("GetDlgCtrlID","ptr",combo.Hwnd,"int"),"UInt",2,"UInt",1,"UInt",1,data)
+        NumPut("Ptr",combo.Hwnd,"Ptr",dc,data,A_PtrSize=8?24:20)
+        NumPut("Int",0,"Int",0,"Int",230,"Int",35,data,rcOffset)
+        Check("native dropdown item draw dispatched",SendMessage(0x2B,DllCall("GetDlgCtrlID","ptr",combo.Hwnd,"int"),data.Ptr,g.Hwnd),1)
+        CheckPalettePixels(dc,"selected popup item",UIThemeColors("dark")["selected"],UIThemeCopyRect(data.Ptr+rcOffset),230,35)
+    } finally {
+        DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
+        DllCall("gdi32\DeleteObject","ptr",bmp),DllCall("gdi32\DeleteDC","ptr",dc)
+    }
 }

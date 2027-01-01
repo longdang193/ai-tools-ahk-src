@@ -82,6 +82,7 @@ UIThemeInstall() {
     _uiThemeInstalled := true
     for _, message in [0x133, 0x134, 0x135, 0x138] ; edit, listbox, button, static/read-only edit
         OnMessage(message, UIThemeCtlColor)
+    OnMessage(0x2B, UIThemeDrawComboItem) ; WM_DRAWITEM, owner-drawn dropdown items
     OnMessage(0x1A, UIThemeSettingChange) ; WM_SETTINGCHANGE
     OnMessage(0x31A, UIThemeSettingChange) ; WM_THEMECHANGED
     OnExit(UIThemeStopMonitoring)
@@ -93,9 +94,12 @@ UIThemeSettingChange(*) {
 }
 
 UIThemeStopMonitoring(*) {
+    global _uiThemeInstalled
+    _uiThemeInstalled := false
     SetTimer(UIThemeRefresh, 0)
     for _, message in [0x133, 0x134, 0x135, 0x138]
         OnMessage(message, UIThemeCtlColor, 0)
+    OnMessage(0x2B, UIThemeDrawComboItem, 0)
     OnMessage(0x1A, UIThemeSettingChange, 0)
     OnMessage(0x31A, UIThemeSettingChange, 0)
     ; Brushes have a fixed palette bound and are reclaimed by Windows on
@@ -205,8 +209,14 @@ UIThemeApply(g, primary := unset) {
             SendMessage(0x1024, 0, fg, ctrl.Hwnd)
             SendMessage(0x1026, 0, bg, ctrl.Hwnd)
             header := SendMessage(0x101F, 0, 0, ctrl.Hwnd)
-            if header
+            if header {
                 UIThemeSetNative(header, dark ? "DarkMode_ItemsView" : "")
+                UIThemeSubclass(header, 1)
+            }
+            if !ctrl.HasOwnProp("_aiThemeListDraw") {
+                ctrl._aiThemeListDraw := true
+                ctrl.OnNotify(-12, UIThemeListDraw)
+            }
         } else if type = "Button" || type = "CheckBox" {
             if type = "CheckBox" {
                 ; The themed checkbox paints its label itself, ignoring the
@@ -220,11 +230,15 @@ UIThemeApply(g, primary := unset) {
                 ; default-button style, focus, hotkeys or native click events.
                 ctrl.OnNotify(-12, UIThemeButtonDraw)
             }
+            UIThemeSubclass(ctrl.Hwnd, 2)
         } else if type = "Text" {
             ; Also set the AHK native text color so static disclosure labels
             ; retain contrast even when no CTLCOLOR callback is dispatched.
             ctrl.SetFont(contrast ? "cDefault" : "c" Format("{:06X}", p["text"]))
-        } else if type = "Edit" || type = "DropDownList" || type = "ComboBox" || type = "Slider" {
+        } else if type = "DropDownList" {
+            UIThemeSetNative(ctrl.Hwnd, dark ? "DarkMode_CFD" : "")
+            UIThemeSubclass(ctrl.Hwnd, 3)
+        } else if type = "Edit" || type = "ComboBox" || type = "Slider" {
             UIThemeSetNative(ctrl.Hwnd, dark ? "DarkMode_Explorer" : "")
         } else if type = "Custom" && UIThemeClass(ctrl.Hwnd) = "RICHEDIT50W" {
             UIThemeRichColors(ctrl, ctrl.HasOwnProp("_aiThemeSpans") ? ctrl._aiThemeSpans : [])
@@ -246,11 +260,16 @@ UIThemeButtonDraw(ctrl, nm) {
     hdc := NumGet(nm, A_PtrSize = 8 ? 32 : 16, "Ptr")
     rc := nm + (A_PtrSize = 8 ? 40 : 20)
     state := NumGet(nm, A_PtrSize = 8 ? 64 : 40, "UInt")
+    UIThemePaintButton(ctrl, hdc, rc, state)
+    return 4 ; CDRF_SKIPDEFAULT
+}
+
+UIThemePaintButton(ctrl, hdc, rc, state) {
     p := UIThemePalette(), primary := ctrl.Gui._aiTheme.Has(ctrl.Hwnd)
     disabled := !DllCall("IsWindowEnabled", "ptr", ctrl.Hwnd) || (state & 4)
     if ctrl.Type = "CheckBox" {
         UIThemeCheckBoxDraw(ctrl, hdc, rc, state, p, disabled)
-        return 4
+        return
     }
     fill := disabled ? p["disabledBg"] : (primary ? p["primary"] : ((state & 0x41) ? p["hover"] : p["button"]))
     fg := disabled ? p["disabled"] : (primary ? p["white"] : p["text"])
@@ -259,7 +278,6 @@ UIThemeButtonDraw(ctrl, nm) {
     padded := UIThemeCopyRect(rc)
     DllCall("InflateRect", "ptr", padded, "int", -4, "int", -2)
     UIThemeControlText(ctrl, hdc, padded, ctrl.Text, fg, 0x1 | 0x4 | 0x20 | 0x8000, !disabled && (state & 0x10))
-    return 4 ; CDRF_SKIPDEFAULT
 }
 
 UIThemeCopyRect(rc) {
@@ -344,6 +362,212 @@ UIThemeControlText(ctrl, hdc, rect, text, color, flags, focused := false) {
             DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldFont)
         DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", previousColor)
         DllCall("gdi32\SetBkMode", "ptr", hdc, "int", previousMode)
+    }
+}
+
+; Documented per-window subclassing only for controls whose native dark
+; visuals ignore the palette. Windows still owns selection/input/events.
+UIThemeSubclassCallback() {
+    static proc := CallbackCreate(UIThemeSubclassProc, , 6)
+    return proc
+}
+
+UIThemeSubclass(hwnd, kind) {
+    proc := UIThemeSubclassCallback()
+    ; A repeated SetWindowSubclass for the same (proc,id) updates refData.
+    DllCall("comctl32\SetWindowSubclass", "ptr", hwnd, "ptr", proc, "uptr", 1, "uptr", kind)
+}
+
+UIThemeSubclassProc(hwnd, msg, wParam, lParam, id, kind) {
+    global _uiThemeInstalled, _uiThemeEffective
+    if msg = 0x82 { ; WM_NCDESTROY
+        DllCall("RemovePropW","ptr",hwnd,"str","AI.Tools.Dark.Hot","ptr")
+        DllCall("comctl32\RemoveWindowSubclass","ptr",hwnd,"ptr",UIThemeSubclassCallback(),"uptr",id)
+        return DllCall("comctl32\DefSubclassProc","ptr",hwnd,"uint",msg,"uptr",wParam,"ptr",lParam,"ptr")
+    }
+    dark := IsSet(_uiThemeInstalled) && _uiThemeInstalled && IsSet(_uiThemeEffective) && _uiThemeEffective="dark"
+    if dark && (msg = 0xF || msg = 0x318 || msg = 0x317) {
+        ps := Buffer(A_PtrSize = 8 ? 72 : 64, 0)
+        hdc := msg = 0xF ? DllCall("BeginPaint","ptr",hwnd,"ptr",ps,"ptr") : wParam
+        try {
+            if hdc {
+                rc := Buffer(16, 0)
+                DllCall("GetClientRect","ptr",hwnd,"ptr",rc)
+                if kind = 1
+                    UIThemePaintHeader(hwnd, hdc, rc)
+                else {
+                    ctrl := GuiCtrlFromHwnd(hwnd)
+                    if IsObject(ctrl) {
+                        if kind = 2
+                            UIThemePaintButton(ctrl, hdc, rc, UIThemeButtonState(hwnd))
+                        else UIThemePaintCombo(ctrl, hdc, rc)
+                    }
+                }
+            }
+        } finally {
+            if msg = 0xF
+                DllCall("EndPaint","ptr",hwnd,"ptr",ps)
+        }
+        return 0
+    }
+    result := DllCall("comctl32\DefSubclassProc","ptr",hwnd,"uint",msg,"uptr",wParam,"ptr",lParam,"ptr")
+    ; Native interaction is unchanged. Repaint on transitions (rather than
+    ; a timer or replacing the control) to prevent a standard hover/press
+    ; paint slipping through. WM_MOUSELEAVE is requested by native controls.
+    if dark && kind != 1 && (msg = 0x200 || msg = 0x2A3 || msg = 0x201 || msg = 0x202 || msg = 0x7 || msg = 0x8 || msg = 0xA || msg = 0xC || msg = 0xF3 || msg = 0xF4 || msg = 0x14E || msg = 0x14F || msg = 0x100 || msg = 0x101) {
+        if msg = 0x200 {
+            if DllCall("GetPropW","ptr",hwnd,"str","AI.Tools.Dark.Hot","ptr")
+                return result
+            DllCall("SetPropW","ptr",hwnd,"str","AI.Tools.Dark.Hot","ptr",1)
+            tme := Buffer(A_PtrSize = 8 ? 24 : 16,0)
+            NumPut("UInt",tme.Size,"UInt",2,"Ptr",hwnd,tme)
+            DllCall("TrackMouseEvent","ptr",tme)
+        } else if msg = 0x2A3
+            DllCall("RemovePropW","ptr",hwnd,"str","AI.Tools.Dark.Hot","ptr")
+        DllCall("InvalidateRect","ptr",hwnd,"ptr",0,"int",0)
+    }
+    return result
+}
+
+UIThemeButtonState(hwnd) {
+    state := SendMessage(0xF2,0,0,hwnd) ; BM_GETSTATE (not the paint message)
+    point := Buffer(8,0), rect := Buffer(16,0)
+    DllCall("GetCursorPos","ptr",point)
+    DllCall("GetWindowRect","ptr",hwnd,"ptr",rect)
+    x := NumGet(point,0,"Int"), y := NumGet(point,4,"Int")
+    hot := x>=NumGet(rect,0,"Int") && x<NumGet(rect,8,"Int") && y>=NumGet(rect,4,"Int") && y<NumGet(rect,12,"Int")
+    return ((state & 4) ? 1 : 0) | ((state & 8) ? 0x10 : 0) | ((hot || (state & 0x200) || DllCall("GetPropW","ptr",hwnd,"str","AI.Tools.Dark.Hot","ptr")) ? 0x40 : 0)
+}
+
+; Header is a child of SysListView32, not an AHK Gui control. Paint only
+; the report header, using live native column rectangles and titles.
+UIThemePaintHeader(hwnd, hdc, rc) {
+    p := UIThemePalette()
+    DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(p["surface"]))
+    list := GuiCtrlFromHwnd(DllCall("GetParent","ptr",hwnd,"ptr"))
+    if !IsObject(list)
+        return
+    Loop SendMessage(0x1200,0,0,hwnd) ; HDM_GETITEMCOUNT
+    {
+        i := A_Index-1, cell := Buffer(16,0)
+        if !SendMessage(0x1207,i,cell.Ptr,hwnd) ; HDM_GETITEMRECT
+            continue
+        DllCall("FrameRect","ptr",hdc,"ptr",cell,"ptr",UIThemeBrush(p["border"]))
+        DllCall("InflateRect","ptr",cell,"int",-5,"int",-1)
+        UIThemeControlText(list,hdc,cell,list.GetText(0,i+1),p["text"],0x4|0x20|0x8000|0x800)
+    }
+}
+
+UIThemeListDraw(ctrl, nm) {
+    if UIThemeEffective() != "dark"
+        return
+    stage := NumGet(nm,A_PtrSize=8?24:12,"UInt")
+    if stage = 1
+        return 0x20 ; CDRF_NOTIFYITEMDRAW
+    if stage != 0x10001
+        return
+    ; Draw each full visible row from the native header geometry. Suppress
+    ; only default painting, never the underlying selected/focused state.
+    row := NumGet(nm,A_PtrSize=8?56:36,"UPtr")
+    state := NumGet(nm,A_PtrSize=8?64:40,"UInt")
+    nativeState := SendMessage(0x102C,row,3,ctrl.Hwnd) ; LVM_GETITEMSTATE
+    hdc := NumGet(nm,A_PtrSize=8?32:16,"Ptr")
+    rc := UIThemeCopyRect(nm+(A_PtrSize=8?40:20))
+    p := UIThemePalette(), selected := nativeState & 2
+    fill := selected ? p["selected"] : p["input"]
+    DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(fill))
+    header := SendMessage(0x101F,0,0,ctrl.Hwnd)
+    if !header
+        return
+    Loop SendMessage(0x1200,0,0,header) {
+        cell := Buffer(16,0)
+        if !SendMessage(0x1207,A_Index-1,cell.Ptr,header)
+            continue
+        DllCall("MapWindowPoints","ptr",header,"ptr",ctrl.Hwnd,"ptr",cell,"uint",2)
+        NumPut("Int",NumGet(rc,4,"Int"),cell,4)
+        NumPut("Int",NumGet(rc,12,"Int"),cell,12)
+        DllCall("FillRect","ptr",hdc,"ptr",cell,"ptr",UIThemeBrush(fill))
+        DllCall("InflateRect","ptr",cell,"int",-5,"int",0)
+        UIThemeControlText(ctrl,hdc,cell,ctrl.GetText(row+1,A_Index),p["text"],0x4|0x20|0x8000|0x800)
+    }
+    if (nativeState & 1) && DllCall("GetFocus","ptr")=ctrl.Hwnd
+        DllCall("FrameRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(p["accent"]))
+    return 4
+}
+
+; All current dropdowns are noneditable text lists. Owner-draw list items
+; use native CBS_HASSTRINGS, so AHK Add/Delete/Choose/Text stay unchanged.
+UIThemeDropDown(g, options, items) {
+    UIThemeInstall()
+    ctrl := g.AddDropDownList(options " +0x210", items) ; CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
+    ctrl._aiThemeCombo := true
+    dc := DllCall("GetDC","ptr",ctrl.Hwnd,"ptr")
+    if dc {
+        font := SendMessage(0x31,0,0,ctrl.Hwnd)
+        old := font ? DllCall("gdi32\SelectObject","ptr",dc,"ptr",font,"ptr") : 0
+        try {
+            tm := Buffer(60,0)
+            if DllCall("gdi32\GetTextMetricsW","ptr",dc,"ptr",tm)
+                SendMessage(0x153,0,Max(SendMessage(0x154,0,0,ctrl.Hwnd),NumGet(tm,0,"Int")+4),ctrl.Hwnd)
+        } finally {
+            if old
+                DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
+            DllCall("ReleaseDC","ptr",ctrl.Hwnd,"ptr",dc)
+        }
+    }
+    return ctrl
+}
+
+UIThemeDrawComboItem(wParam, data, msg, hwnd) {
+    if !data || NumGet(data,0,"UInt")!=3 ; ODT_COMBOBOX
+        return
+    child := NumGet(data,A_PtrSize=8?24:20,"Ptr"), ctrl := GuiCtrlFromHwnd(child)
+    if !IsObject(ctrl) || ctrl.Type!="DropDownList" || !ctrl.HasOwnProp("_aiThemeCombo")
+        return
+    item := NumGet(data,8,"UInt"), state := NumGet(data,16,"UInt")
+    hdc := NumGet(data,A_PtrSize=8?32:24,"Ptr")
+    rc := UIThemeCopyRect(data+(A_PtrSize=8?40:28))
+    ; System colors for high contrast; the owner must draw even in light mode.
+    p := UIThemePalette(), selected := state & 1, disabled := state & 4, contrast := UIThemeEffective()="contrast"
+    bg := contrast ? UIThemeSystemColor(selected?13:5) : (selected?p["selected"]:p["input"])
+    fg := contrast ? UIThemeSystemColor(disabled?17:(selected?14:8)) : (disabled?p["disabled"]:p["text"])
+    DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",contrast?DllCall("GetSysColorBrush","int",selected?13:5,"ptr"):UIThemeBrush(bg))
+    if item!=0xFFFFFFFF {
+        length := SendMessage(0x149,item,0,child) ; CB_GETLBTEXTLEN
+        if length>=0 {
+            buf := Buffer((length+1)*2,0)
+            SendMessage(0x148,item,buf.Ptr,child)
+            DllCall("InflateRect","ptr",rc,"int",-4,"int",0)
+            UIThemeControlText(ctrl,hdc,rc,StrGet(buf,"UTF-16"),fg,0x4|0x20|0x8000|0x800,!!(state&0x10))
+        }
+    }
+    return 1
+}
+UIThemeSystemColor(index) => UIThemeRgb(DllCall("GetSysColor","int",index,"uint"))
+
+UIThemePaintCombo(ctrl, hdc, rc) {
+    p := UIThemePalette(), enabled := ctrl.Enabled
+    DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(enabled?p["input"]:p["disabledBg"]))
+    focus := DllCall("GetFocus","ptr")=ctrl.Hwnd
+    DllCall("FrameRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(focus?p["accent"]:p["border"]))
+    textRect := UIThemeCopyRect(rc), right := NumGet(rc,8,"Int"), bottom := NumGet(rc,12,"Int")
+    dpi := A_ScreenDPI
+    try dpi := DllCall("GetDpiForWindow","ptr",ctrl.Hwnd,"uint")
+    arrowWidth := Max(16,Round(24*dpi/96))
+    NumPut("Int",right-arrowWidth,textRect,8)
+    DllCall("InflateRect","ptr",textRect,"int",-4,"int",-1)
+    UIThemeControlText(ctrl,hdc,textRect,ctrl.Text,enabled?p["text"]:p["disabled"],0x4|0x20|0x8000|0x800)
+    center := right-Floor(arrowWidth/2), middle := Floor(bottom/2)
+    old := DllCall("gdi32\SelectObject","ptr",hdc,"ptr",DllCall("gdi32\GetStockObject","int",19,"ptr"),"ptr")
+    previous := DllCall("gdi32\SetDCPenColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]),"uint")
+    try {
+        DllCall("gdi32\MoveToEx","ptr",hdc,"int",center-4,"int",middle-2,"ptr",0)
+        DllCall("gdi32\LineTo","ptr",hdc,"int",center,"int",middle+2)
+        DllCall("gdi32\LineTo","ptr",hdc,"int",center+5,"int",middle-3)
+    } finally {
+        DllCall("gdi32\SetDCPenColor","ptr",hdc,"uint",previous)
+        if old
+            DllCall("gdi32\SelectObject","ptr",hdc,"ptr",old)
     }
 }
 
