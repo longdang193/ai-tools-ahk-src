@@ -44,11 +44,14 @@ VocabChromeTranslate(p) {
     return VocabChromeSubtitleAdmit(p)
 }
 
+VocabChromeSubtitleNow() => DllCall("GetTickCount64","UInt64")
+VocabChromeSubtitleExpired(request) => VocabChromeSubtitleNow() >= request["deadline"]
+
 VocabChromeSubtitleAdmit(p) {
     global _subtitleTranslation, _vocabChromeManaging
     if _vocabChromeManaging || IsObject(_subtitleTranslation)
         return 2
-    request := Map("payload", p, "req", "", "timer", "", "deadline", A_TickCount+25000)
+    request := Map("payload", p, "req", "", "timer", "", "deadline", VocabChromeSubtitleNow()+25000)
     _subtitleTranslation := request
     SetTimer(VocabChromeTranslationStart.Bind(request), -1)
     return 1
@@ -149,13 +152,17 @@ VocabChromeTranslationStart(request) {
     global _subtitleTranslation
     if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
         return
+    if VocabChromeSubtitleExpired(request) {
+        VocabChromeTranslationFinish(request,"timeout")
+        return
+    }
     p := request["payload"]
     try {
         if p["type"]="smart_merge_context" {
             ; A receipt only: no HTTP request or provider readiness probe.
             prepared := VocabSmartMergeContext()
             request["fingerprint"] := prepared["fingerprint"]
-            VocabChromeTranslationFinish(request,"ok")
+            VocabChromeTranslationFinish(request,VocabChromeSubtitleExpired(request) ? "timeout" : "ok")
             return
         }
         smart := p["type"]="smart_merge"
@@ -176,30 +183,38 @@ VocabChromeTranslationStart(request) {
         request["req"] := req
         request["provider"] := provider
         request["strictTransport"] := smart
-        if smart {
+        if smart
             request["fingerprint"] := prepared["fingerprint"]
-            ; Re-check immediately before send under a short admission guard;
-            ; configuration may have reloaded while the async transport was
-            ; being prepared. No stale receipt can authorize a different route.
-            priorCritical := A_IsCritical
-            Critical("On")
-            try {
-                if !IsObject(_subtitleTranslation) || _subtitleTranslation!=request
-                    return
-                if !VocabSmartMergeCurrent(request["fingerprint"]) {
-                    VocabChromeTranslationFinish(request,"stale_config")
-                    return
-                }
-                req.send(VocabJson(body))
-            } finally Critical(priorCritical)
-        } else
-            req.send(VocabJson(body))
+        ; Serialize outside the guard; a deferred start or expensive
+        ; preparation must never authorize HTTP after the admission deadline.
+        serialized := VocabJson(body)
+        priorCritical := A_IsCritical
+        Critical("On")
+        try {
+            if !IsObject(_subtitleTranslation) || _subtitleTranslation!=request
+                return
+            if VocabChromeSubtitleExpired(request) {
+                VocabChromeTranslationFinish(request,"timeout")
+                return
+            }
+            if smart && !VocabSmartMergeCurrent(request["fingerprint"]) {
+                VocabChromeTranslationFinish(request,"stale_config")
+                return
+            }
+            ; Configuration resolution may have taken time. Check again at
+            ; the final dispatch boundary for both background operations.
+            if VocabChromeSubtitleExpired(request) {
+                VocabChromeTranslationFinish(request,"timeout")
+                return
+            }
+            req.send(serialized)
+        } finally Critical(priorCritical)
         if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
             return
         request["timer"] := VocabChromeTranslationPoll.Bind(request)
         SetTimer(request["timer"], 100)
     } catch as err {
-        VocabChromeTranslationFinish(request,err is ValueError && err.Extra="stale_config" ? "stale_config" : "provider_unavailable")
+        VocabChromeTranslationFinish(request,VocabChromeSubtitleExpired(request) ? "timeout" : (err is ValueError && err.Extra="stale_config" ? "stale_config" : "provider_unavailable"))
     }
 }
 
@@ -343,7 +358,7 @@ VocabChromeTranslationPoll(request) {
     global _subtitleTranslation, SUBTITLE_PROVIDER_MAX_BYTES
     if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
         return
-    if A_TickCount >= request["deadline"] {
+    if VocabChromeSubtitleExpired(request) {
         VocabChromeTranslationFinish(request, "timeout")
         return
     }
@@ -388,14 +403,21 @@ VocabChromeTranslationPoll(request) {
             priorCritical := A_IsCritical
             Critical("On")
             try {
-                if !VocabSmartMergeCurrent(request["fingerprint"])
+                if VocabChromeSubtitleExpired(request)
+                    VocabChromeTranslationFinish(request,"timeout")
+                else if !VocabSmartMergeCurrent(request["fingerprint"])
                     VocabChromeTranslationFinish(request,"stale_config")
+                else if VocabChromeSubtitleExpired(request)
+                    VocabChromeTranslationFinish(request,"timeout")
                 else
                     VocabChromeTranslationFinish(request,"ok",result)
             } finally Critical(priorCritical)
         } else {
             result := VocabChromeTranslationParse(req.responseText, request["provider"], request["payload"]["texts"].Length)
-            VocabChromeTranslationFinish(request,"ok",result)
+            if VocabChromeSubtitleExpired(request)
+                VocabChromeTranslationFinish(request,"timeout")
+            else
+                VocabChromeTranslationFinish(request,"ok",result)
         }
     } catch as err {
         status := err is ValueError ? err.Extra : ""

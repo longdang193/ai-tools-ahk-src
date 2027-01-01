@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0
 #Warn All, Off
 #Include ..\lib\_jxon.ahk
 #Include ..\lib\_Cursor.ahk
@@ -99,6 +99,20 @@ try {
         r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision",pair[4],"text",pair[3])]),"openai",p)[1]
         Check(r["decision"]="review" && r["text"]=pair[1],"uncertain row safely reviewed: " pair[1] " => " r["decision"])
     }
+    ; Signed facts and units are evidence, not punctuation that may be dropped.
+    minus:=Chr(0x2212), fullPlus:=Chr(0xFF0B), narrow:=Chr(0x202F)
+    for pair in [[minus "5 degrees.","5 degrees."],["- 5 degrees.","5 degrees."],["+5 degrees.","5 degrees."],
+        ["5 kg.","5 g."],["5 degrees Celsius.","5 degrees Fahrenheit."],["5 m/s.","5 m/h."],
+        ["$5.","€5."],["5%.","5."],["5 °C.","5 °F."],["5.5 kg.","55 kg."],
+        ["-5 degrees.","+5 degrees."],["5 kg.","5 kg/s."],["5 mW.","5 MW."],["-$5.","$5."],["$-5.","$5."],["minus 5 degrees.","5 degrees."]] {
+        Check(!VocabSmartMergeSameFacts(pair[1],pair[2],"en"),"signed/unit fact protected " pair[1] " vs " pair[2])
+        p:=request.Clone(),p["language"]:="en",p["items"]:=[Map("id",7,"primary",pair[1],"support",pair[2])]
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","support","text",pair[2])]),"openai",p)[1]
+        Check(r["decision"]="review" && r["text"]=pair[1],"unsafe signed/unit support downgraded")
+    }
+    for pair in [[minus "5 degrees.","-5 degrees."],["- 5 degrees.","-5 degrees."],[fullPlus "5 degrees.","+5 degrees."],
+        ["5" narrow "kg.","5kg."],["5 °C.","5°C."],["-" Chr(0x20AC) "5.",Chr(0x20AC) "-5."]]
+        Check(VocabSmartMergeSameFacts(pair[1],pair[2],"en"),"equivalent sign/unit notation " pair[1] " vs " pair[2])
     Check(!VocabSmartMergeOrderedFrom("Wir sind heute wirklich mit dem Zug nach Berlin gefahren.","Wir heute sind wirklich mit dem Zug nach Berlin gefahren."),"shared word order cannot be rearranged")
     Check(VocabSmartMergeOrderedFrom("Wir sind heute mit dem Zug gefahren.","Wir sind heute mit dem Fahrrad gefahren."),"supported substitution preserves shared order")
     for negFixture in [["en","I don't go.","I do go."],["vi","Tôi không đi.","Tôi đi."],["zh","我不去。","我去。"],["fr","Je ne viens pas.","Je viens."]]
