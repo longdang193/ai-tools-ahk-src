@@ -2,6 +2,7 @@
 
 global _vocabChromeBridge := ""
 global _vocabChromeManaging := false
+global _vocabChromeStartupRetry := ""
 global _vocabChromeTranslator := "", _vocabChromeTranslationCancel := ""
 
 ; Local one-shot bridge, no network listener or clipboard. Online translation is separate.
@@ -137,6 +138,32 @@ VocabChromeCompile(ctx, temp) {
         throw Error("Chrome bridge compilation failed. The previous bridge was not replaced.")
 }
 
+; Distinguish an exhausted replacement-lock wait from unrelated I/O errors.
+class VocabChromeHostLockedError extends OSError {
+}
+
+VocabChromeReplaceExe(ctx, temp, sourceHash) {
+    ; Windows can report access denied (5) for a running native host, even
+    ; though replacement succeeds immediately when it exits. A cost-free
+    ; context preflight may now wait locally for startup before exiting.
+    ; Bound this repair wait; never replace the previous executable with an
+    ; unverified/stale build or delete it on failure.
+    deadline := DllCall("GetTickCount64", "uint64") + 3000
+    loop {
+        if VocabChromeHash(ctx["source"]) != sourceHash
+            throw Error("AI Tools changed during the bridge build. Retry after updating.")
+        if DllCall("MoveFileExW", "str", temp, "str", ctx["exe"], "uint", 9, "int")
+            return
+        err := A_LastError
+        remaining := deadline - DllCall("GetTickCount64", "uint64")
+        if err != 5 && err != 32 && err != 33
+            throw OSError(err)
+        if remaining <= 0
+            throw VocabChromeHostLockedError(err)
+        Sleep(Min(50, remaining))
+    }
+}
+
 VocabChromeEnsureInstalled(ctx := "", compile := VocabChromeCompile) {
     if !IsObject(ctx)
         ctx := VocabChromeContext()
@@ -164,13 +191,8 @@ VocabChromeEnsureInstalled(ctx := "", compile := VocabChromeCompile) {
             compile.Call(ctx, temp)
             if !FileExist(temp) || FileGetSize(temp) = 0
                 throw Error("Chrome bridge build produced no executable.")
-            if VocabChromeHash(ctx["source"]) != sourceHash
-                throw Error("AI Tools changed during the bridge build. Retry after updating.")
             exeHash := VocabChromeHash(temp)
-            ; Replace only after a successful compile. In-use or locked files
-            ; cause an actionable failure, not deletion of the previous host.
-            if !DllCall("MoveFileExW", "str", temp, "str", ctx["exe"], "uint", 9, "int")
-                throw OSError(A_LastError)
+            VocabChromeReplaceExe(ctx, temp, sourceHash)
             VocabChromeWriteAtomic(ctx["receipt"], Jxon_Dump(Map("source", sourceHash, "exe", exeHash)))
         } finally {
             if FileExist(temp)
@@ -184,14 +206,22 @@ VocabChromeEnsureInstalled(ctx := "", compile := VocabChromeCompile) {
     return !current
 }
 
-VocabChromeEnable(ctx := "") {
+VocabChromeCancelStartupRetry() {
+    global _vocabChromeStartupRetry
+    if IsObject(_vocabChromeStartupRetry)
+        SetTimer(_vocabChromeStartupRetry, 0)
+    _vocabChromeStartupRetry := ""
+}
+
+VocabChromeEnable(ctx := "", compile := VocabChromeCompile) {
     global _vocabChromeManaging
     if _vocabChromeManaging
         throw Error("Chrome integration is already being updated.")
     _vocabChromeManaging := true
     try {
-        VocabChromeEnsureInstalled(ctx)
+        VocabChromeEnsureInstalled(ctx, compile)
         VocabRegisterChromeBridge()
+        VocabChromeCancelStartupRetry()
     } finally _vocabChromeManaging := false
 }
 
@@ -205,6 +235,7 @@ VocabChromeDisable(ctx := "") {
             ctx := VocabChromeContext()
         if VocabChromeRegistered(ctx)
             RegDeleteKey(ctx["key"])
+        VocabChromeCancelStartupRetry()
         if IsObject(_vocabChromeTranslationCancel)
             _vocabChromeTranslationCancel.Call()
         if IsObject(_vocabChromeBridge) {
@@ -215,14 +246,33 @@ VocabChromeDisable(ctx := "") {
     } finally _vocabChromeManaging := false
 }
 
-VocabChromeStartup() {
+VocabChromeStartup(ctx := "", enable := VocabChromeEnable, retryMs := 30000) {
+    global _vocabChromeBridge, _vocabChromeManaging, _vocabChromeStartupRetry
     ; Existing releases with an installed bridge are automatically adopted.
     ; No registration means disabled: do not create files or a receiver.
+    ; A completed manual repair or disable also cancels a pending retry.
+    if _vocabChromeManaging || IsObject(_vocabChromeBridge)
+        return
     try {
-        if VocabChromeRegistered()
-            VocabChromeEnable()
-    } catch as e
-        TrayTip("Chrome subtitle mining could not start. Repair it in Vocabulary Capture Settings.", "AI Tools")
+        if VocabChromeRegistered(ctx)
+            enable.Call(ctx)
+    } catch as e {
+        if (e is VocabChromeHostLockedError) && retryMs>0 {
+            ; An old native helper can run until its pipe deadline (~28s).
+            ; Try local installation once after that deadline, not a paid
+            ; operation. Recheck registration and receiver at execution.
+            VocabChromeCancelStartupRetry()
+            _vocabChromeStartupRetry := VocabChromeStartupRetry.Bind(ctx,enable)
+            SetTimer(_vocabChromeStartupRetry,-retryMs)
+        } else
+            TrayTip("Chrome subtitle mining could not start. Repair it in Vocabulary Capture Settings.", "AI Tools")
+    }
+}
+
+VocabChromeStartupRetry(ctx,enable) {
+    global _vocabChromeStartupRetry
+    _vocabChromeStartupRetry := ""
+    VocabChromeStartup(ctx,enable,0)
 }
 
 VocabChromeSettingsStatus(ctx := "") {

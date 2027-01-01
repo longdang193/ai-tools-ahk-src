@@ -1,6 +1,8 @@
 // One message in, one response out. No sockets, commands or logging.
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Threading;
 using System.IO.Pipes;
 using System.Linq;
 using System.Security.AccessControl;
@@ -101,10 +103,28 @@ internal static class NativeHost {
         return total<=6000;
     }
     private static string Reply(string status) { return "{\"status\":\""+status+"\"}"; }
+    // AHK creates its receiver asynchronously after configuration/startup and
+    // any bridge repair. A context receipt is local and never sends captions
+    // to the provider, so only this preflight may briefly wait for startup.
+    // Never retry WM_COPYDATA or wait for a restarted receiver on paid requests.
+    private static IntPtr FindReceiver(bool waitForStartup) {
+        IntPtr hwnd=FindWindow("AutoHotkeyGUI",Receiver);
+        if (hwnd!=IntPtr.Zero || !waitForStartup) return hwnd;
+        const int timeoutMs=2000;
+        var timer=Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds<timeoutMs) {
+            int remaining=timeoutMs-(int)timer.ElapsedMilliseconds;
+            if (remaining<=0) break;
+            Thread.Sleep(Math.Min(50,remaining));
+            hwnd=FindWindow("AutoHotkeyGUI",Receiver);
+            if (hwnd!=IntPtr.Zero) return hwnd;
+        }
+        return IntPtr.Zero;
+    }
     private static string SubtitleOperation(Dictionary<string,object> payload, JavaScriptSerializer serializer, string rawSmartJson=null) {
         bool smart=rawSmartJson!=null;
         if (!(smart?ValidSmartMerge(payload):ValidTranslation(payload))) return Reply("invalid");
-        IntPtr hwnd=FindWindow("AutoHotkeyGUI",Receiver);
+        IntPtr hwnd=FindReceiver(smart && Equals(payload["type"],"smart_merge_context"));
         if (hwnd==IntPtr.Zero) return Reply("not_running");
         string token=Guid.NewGuid().ToString("N");
         var security=new PipeSecurity();

@@ -148,6 +148,12 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'support', support
             elif primary.startswith('spoken-fixture:'):
                 decision, text = 'support', support
+            elif primary == 'Das ist klaer.' and not support:
+                decision, text = 'corrected', 'Das ist klar.'
+            elif primary == 'Das ist nicht richtig.' and not support:
+                decision, text = 'corrected', 'Das ist nich richtig.'
+            elif primary == 'Mein Lieblingsmesser.' and support:
+                decision, text = 'support', support
             elif primary == 'merge-invent':
                 decision, text = 'corrected', 'invented text not in either source'
             ident = item['id']
@@ -202,7 +208,19 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
     code=(repo / "AI-Tools.ahk").read_text(encoding="utf-8-sig")
     # Faster actual settings reload only in this isolated fixture.
     assert code.count("SETTINGS_CHECK_INTERVAL := 30000")==1
-    fixture_entry.write_text(code.replace("SETTINGS_CHECK_INTERVAL := 30000","SETTINGS_CHECK_INTERVAL := 100"),encoding="utf-8-sig")
+    code = code.replace("SETTINGS_CHECK_INTERVAL := 30000","SETTINGS_CHECK_INTERVAL := 100")
+    # Hold the real startup before it creates the receiver, without touching
+    # the installed script/registry. The host from the first fixture run is
+    # already available when the next fixture restarts.
+    old = "SetTimer(VocabChromeStartup, -1)"
+    assert code.count(old) == 1
+    code = code.replace(old, r'''if EnvGet("AI_TOOLS_BRIDGE_TEST_GATE") = "1" {
+    FileAppend("ready", A_ScriptDir "\bridge-startup-ready")
+    while !FileExist(A_ScriptDir "\bridge-startup-release")
+        Sleep(25)
+}
+SetTimer(VocabChromeStartup, -1)''', 1)
+    fixture_entry.write_text(code,encoding="utf-8-sig")
     shutil.copyfile(repo / "settings.ini.default", root / "settings.ini.default")
     # Exercise the actual foreground handoff and source capture, but keep
     # its disposable fixture GUI invisible to avoid interfering with the
@@ -278,16 +296,19 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             encoding="utf-8",
         )
 
-    def start_app():
+    def start_app(gated=False):
         global app
         app = subprocess.Popen(
             [str(args.ahk), "/ErrorStdOut", str(root / "AI-Tools-fixture.ahk")],
-            cwd=root, env=app_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=root, env={**app_env, "AI_TOOLS_BRIDGE_TEST_GATE": "1" if gated else "0"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if host.is_file() and find_window("AutoHotkeyGUI", unique):
+            if gated and (root / "bridge-startup-ready").is_file():
+                assert host.is_file() and not find_window("AutoHotkeyGUI", unique)
+                return
+            if not gated and host.is_file() and find_window("AutoHotkeyGUI", unique):
                 return
             assert app.poll() is None, app.communicate()
             time.sleep(.1)
@@ -324,6 +345,45 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
 
     def merge_request(fingerprint, items, context='', language='de'):
         return {'type':'smart_merge','fingerprint':fingerprint,'language':language,'context':context,'items':items}
+
+    def startup_gate_check(old_fingerprint):
+        before = len(calls)
+        start_app(gated=True)
+        # An actually absent receiver returns the existing categorical status
+        # after a bounded wait. A paid batch, translation, and mining must not
+        # wait for restart or be sent to a different incarnation of AI Tools.
+        answer, elapsed = native_payload({'type':'smart_merge_context'})
+        assert answer == {'status':'not_running'} and 1.8 <= elapsed < 10, (answer, elapsed)
+        paid, paid_elapsed = native_payload(merge_request(old_fingerprint,[{'id':1,'primary':'restarted','support':''}]))
+        assert paid == {'status':'not_running'}, paid
+        assert native(['not-running'])[0] == {'status':'not_running'}
+        assert native_payload({'type':'mine','sentence':'A word.','expression':'word','start':2,'end':6})[0] == {'status':'not_running'}
+        assert len(calls) == before
+        # Start a real context request while the receiver is absent; the
+        # gate allows registration only once that native process is pending.
+        raw = json.dumps({'type':'smart_merge_context'}).encode()
+        process = subprocess.Popen([str(host), origin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        gate_opened_while_pending = []
+        def release_startup():
+            time.sleep(.5)
+            gate_opened_while_pending.append(process.poll() is None and not find_window("AutoHotkeyGUI", unique))
+            (root / "bridge-startup-release").touch()
+        release = Thread(target=release_startup)
+        release.start()
+        try:
+            stdout, stderr = process.communicate(struct.pack("<I",len(raw))+raw, timeout=10)
+        finally:
+            release.join(timeout=3)
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=3)
+        assert gate_opened_while_pending == [True], 'Context did not wait for the missing receiver'
+        assert not stderr and len(stdout)>=4 and struct.unpack("<I",stdout[:4])[0]==len(stdout)-4
+        answer=json.loads(stdout[4:])
+        assert answer.get('status')=='ok' and re.fullmatch('[0-9a-f]{32}',answer.get('fingerprint','')),answer
+        assert answer['fingerprint']!=old_fingerprint and len(calls)==before
+        print(f'PASS local context waits for receiver startup; absent context {elapsed:.2f}s, paid batch {paid_elapsed:.2f}s, no provider calls')
 
     def smart_checks(gemini, independent=False):
         before = len(calls)
@@ -392,6 +452,15 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             result,_=native_payload(merge_request(fingerprint,spoken,context='Agreed earlier caption: Rob Hall.',language=language))
             assert result=={'status':'ok','fingerprint':fingerprint,'items':expected},result
         print('PASS compact support preserves recognized spoken DE/EN signs, quantities, units, ordinals and negation; unrelated factual-safe lexical choice remains available')
+        optional_items = [{'id':1,'primary':'Das ist klaer.','support':''},
+                          {'id':2,'primary':'Das ist nicht richtig.','support':''},
+                          {'id':3,'primary':'Mein Lieblingsmesser.','support':'Ah, Nudeln, mein Lieblingsessen.'}]
+        optional_result,_ = native_payload(merge_request(fingerprint,optional_items))
+        assert optional_result == {'status':'ok','fingerprint':fingerprint,'items':[
+            {'id':1,'decision':'corrected','text':'Das ist klar.'},
+            {'id':2,'decision':'review','text':'Das ist nicht richtig.'},
+            {'id':3,'decision':'support','text':'Ah, Nudeln, mein Lieblingsessen.'}]}, optional_result
+        print('PASS native single-track optional typo proposal, protected negation and exact alternative source')
         if not independent:
             for marker in ('expired-before-start','expired-before-send'):
                 for payload in ({'type':'translate','source':'de','target':'en','texts':[marker]},
@@ -542,7 +611,10 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             old_fingerprint=smart_checks(gemini)
             compact_checks(gemini)
             stop_app()
-            start_app()
+            if not gemini:
+                startup_gate_check(old_fingerprint)
+            else:
+                start_app()
             assert merge_context()!=old_fingerprint, "Receipt should change across script restart"
             assert native_payload(merge_request(old_fingerprint,[{"id":1,"primary":"restarted","support":""}]))[0]=={"status":"stale_config"}
             stop_app()
