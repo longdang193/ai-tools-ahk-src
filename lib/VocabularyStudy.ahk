@@ -287,7 +287,9 @@ VocabDetectLanguageChecked(raw) {
 VocabConflictingSentence(profiles,source,wholeLanguage) {
     ; Subtitle text can omit the space after a terminator. Insert a boundary
     ; separator for detection only, leaving the reviewed source untouched.
-    source := RegExReplace(source,"(*UCP)(?<=\p{L}[.!?…])(?=\p{Lu}\p{Ll})"," ")
+    ; Include a single uppercase word followed by whitespace (English I/A),
+    ; without treating arbitrary lowercase period joins as sentence boundaries.
+    source := RegExReplace(source,"(*UCP)(?<=\p{L}[.!?…])(?=\p{Lu}(?:\p{Ll}|\h))"," ")
     pos := 1, start := 1, length := StrLen(source)
     boundary := VocabNextSentenceBoundary(source,&pos,true)
     if !boundary || boundary>=length

@@ -368,6 +368,15 @@ CheckStudySettings(w,german) {
     WaitAuto()
     Check("ambiguous verified capture never auto-sends",Stats()["ai"],before+2)
     Check("language uncertainty visible",InStr(w["status"].Text,"Language uncertain")>0,true)
+    ; A verified subtitle may join sentence punctuation directly to the
+    ; following English one-letter pronoun. Route detection must abstain
+    ; before any auto-generation request and never rewrite captured text.
+    mixedNoSpace := "Ich habe das Buch gestern gelesen.I am very tired."
+    VocabShow(Map("sentence",mixedNoSpace,"selected","Buch","verified",true),false,true,false)
+    WaitAuto()
+    Check("one-letter mixed boundary never auto-sends",Stats()["ai"],before+2)
+    Check("one-letter mixed boundary retains exact original",w["source"].Value,mixedNoSpace)
+    Check("one-letter mixed boundary requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
     study["pairs"].Delete("English")
     VocabShow(Map("sentence",english,"selected","traveler","verified",true),false,true,false)
     WaitAuto()
@@ -393,6 +402,16 @@ CheckMixedSentences() {
             Check("mixed sentence routing abstains EN→DE",VocabDetectLanguage(en " " de),"")
         }
     Check("missing space between mixed sentences abstains",VocabDetectLanguage(german[1] english[1]),"")
+    left := "Ich habe das Buch gestern gelesen", right := "I am very tired."
+    Check("German constituent independently confident",VocabDetectLanguage(left "."),"German")
+    Check("English one-letter constituent independently confident",VocabDetectLanguage(right),"English")
+    for mark in [".","!","?"]
+        Check("missing space before I after " mark " abstains",VocabDetectLanguage(left mark right),"")
+    second := "A new plan will help us tomorrow."
+    Check("English A constituent independently confident",VocabDetectLanguage(second),"English")
+    Check("missing space before A abstains",VocabDetectLanguage(left "." second),"")
+    Check("same-language English with missing space before I stays English",VocabDetectLanguage("The weary traveler bade his companions farewell.I am very tired."),"English")
+    Check("same-language English abbreviation with missing space stays English",VocabDetectLanguage("Dr.Ian explained the results to the patient. I am very tired."),"English")
     Check("same-language German pair still routes",VocabDetectLanguage(german[1] " " german[2]),"German")
     Check("same-language English pair still routes",VocabDetectLanguage(english[2] " " english[3]),"English")
 }
