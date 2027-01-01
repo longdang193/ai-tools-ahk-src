@@ -562,6 +562,7 @@ UIThemeComboText(hwnd) {
 }
 
 UIThemePaintCombo(ctrl, hdc, rc) {
+    global _uiThemeTraceCombo
     p := UIThemePalette(), enabled := ctrl.Enabled
     DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(enabled?p["input"]:p["disabledBg"]))
     focus := DllCall("GetFocus","ptr")=ctrl.Hwnd
@@ -572,7 +573,25 @@ UIThemePaintCombo(ctrl, hdc, rc) {
     arrowWidth := Max(16,Round(24*dpi/96))
     NumPut("Int",right-arrowWidth,textRect,8)
     DllCall("InflateRect","ptr",textRect,"int",-4,"int",-1)
-    UIThemeControlText(ctrl,hdc,textRect,UIThemeComboText(ctrl.Hwnd),enabled?p["text"]:p["disabled"],0x4|0x20|0x8000|0x800)
+    selectedText := UIThemeComboText(ctrl.Hwnd)
+    ; Combo boxes may have their own internal drawing state; render text
+    ; with a saved HDC state and an explicit font, color and mapping.
+    saved := DllCall("gdi32\SaveDC","ptr",hdc,"int")
+    try {
+        font := SendMessage(0x31,0,0,ctrl.Hwnd)
+        if font
+            DllCall("gdi32\SelectObject","ptr",hdc,"ptr",font,"ptr")
+        DllCall("gdi32\SetBkMode","ptr",hdc,"int",1)
+        DllCall("gdi32\SetTextColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]))
+        drawn := DllCall("DrawTextW","ptr",hdc,"wstr",selectedText,"int",StrLen(selectedText),"ptr",textRect,"uint",0x4|0x20|0x8000|0x800,"int")
+        if IsSet(_uiThemeTraceCombo) && _uiThemeTraceCombo {
+            clip := Buffer(16,0), clipType := DllCall("gdi32\GetClipBox","ptr",hdc,"ptr",clip,"int")
+            FileAppend("Combo paint: text=" selectedText "; dpi=" dpi "; rect=" NumGet(textRect,0,"Int") "," NumGet(textRect,4,"Int") "," NumGet(textRect,8,"Int") "," NumGet(textRect,12,"Int") "; result=" drawn "; clip=" clipType " " NumGet(clip,0,"Int") "," NumGet(clip,4,"Int") "," NumGet(clip,8,"Int") "," NumGet(clip,12,"Int") "; font=" font "`n","*")
+        }
+    } finally {
+        if saved
+            DllCall("gdi32\RestoreDC","ptr",hdc,"int",saved)
+    }
     center := right-Floor(arrowWidth/2), middle := Floor(bottom/2)
     old := DllCall("gdi32\SelectObject","ptr",hdc,"ptr",DllCall("gdi32\GetStockObject","int",19,"ptr"),"ptr")
     previous := DllCall("gdi32\SetDCPenColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]),"uint")

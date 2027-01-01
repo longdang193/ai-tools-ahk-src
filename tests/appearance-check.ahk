@@ -135,11 +135,13 @@ try {
         boxRc := Buffer(16,0)
         DllCall("GetClientRect","ptr",combo.Hwnd,"ptr",boxRc)
         FileAppend("Dropdown client " NumGet(boxRc,8,"Int") "x" NumGet(boxRc,12,"Int") ", field height " SendMessage(0x154,-1,0,combo.Hwnd) "`n","*")
+        CheckOwnerDrawCombo(combo,testGui)
+        global _uiThemeTraceCombo := true
         CheckPaletteRegion(combo.Hwnd,"actual closed dropdown",UIThemeColors("dark")["input"])
+        _uiThemeTraceCombo := false
         combo.Choose(3)
         Check("native dropdown selection changes",combo.Text,"Dark")
         CheckPaletteRegion(combo.Hwnd,"changed dropdown",UIThemeColors("dark")["input"])
-        CheckOwnerDrawCombo(combo,testGui)
         UIThemeSetMode("light")
         Check("dropdown selection preserved on light",combo.Text,"Dark")
         UIThemeSetMode("dark")
@@ -292,8 +294,14 @@ CheckPalettePixels(dc,label,rgb,region,width,height) {
         }
     }
     Check(label " dark background",matches>(right-left)*(bottom-top)*0.45,true)
-    Check(label " readable text pixels",readable>=8,true)
     FileAppend(label " rendered " matches " palette background pixels and " readable " readable foreground pixels.`n","*")
+    if readable<8 {
+        diagnostic := ""
+        for pixel, ok in ratios
+            diagnostic .= Format("{:06X}",pixel) " "
+        FileAppend("Foreground palette samples: " diagnostic "`n","*")
+    }
+    Check(label " readable text pixels",readable>=8,true)
 }
 CheckOwnerDrawCombo(combo,g) {
     dc := DllCall("gdi32\CreateCompatibleDC","ptr",0,"ptr")
