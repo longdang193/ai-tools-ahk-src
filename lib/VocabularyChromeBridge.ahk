@@ -137,6 +137,26 @@ VocabChromeCompile(ctx, temp) {
         throw Error("Chrome bridge compilation failed. The previous bridge was not replaced.")
 }
 
+VocabChromeReplaceExe(ctx, temp, sourceHash) {
+    ; Windows can report access denied (5) for a running native host, even
+    ; though replacement succeeds immediately when it exits. A cost-free
+    ; context preflight may now wait locally for startup before exiting.
+    ; Bound this repair wait; never replace the previous executable with an
+    ; unverified/stale build or delete it on failure.
+    deadline := DllCall("GetTickCount64", "uint64") + 3000
+    loop {
+        if VocabChromeHash(ctx["source"]) != sourceHash
+            throw Error("AI Tools changed during the bridge build. Retry after updating.")
+        if DllCall("MoveFileExW", "str", temp, "str", ctx["exe"], "uint", 9, "int")
+            return
+        err := A_LastError
+        remaining := deadline - DllCall("GetTickCount64", "uint64")
+        if (err != 5 && err != 32 && err != 33) || remaining <= 0
+            throw OSError(err)
+        Sleep(Min(50, remaining))
+    }
+}
+
 VocabChromeEnsureInstalled(ctx := "", compile := VocabChromeCompile) {
     if !IsObject(ctx)
         ctx := VocabChromeContext()
@@ -164,13 +184,8 @@ VocabChromeEnsureInstalled(ctx := "", compile := VocabChromeCompile) {
             compile.Call(ctx, temp)
             if !FileExist(temp) || FileGetSize(temp) = 0
                 throw Error("Chrome bridge build produced no executable.")
-            if VocabChromeHash(ctx["source"]) != sourceHash
-                throw Error("AI Tools changed during the bridge build. Retry after updating.")
             exeHash := VocabChromeHash(temp)
-            ; Replace only after a successful compile. In-use or locked files
-            ; cause an actionable failure, not deletion of the previous host.
-            if !DllCall("MoveFileExW", "str", temp, "str", ctx["exe"], "uint", 9, "int")
-                throw OSError(A_LastError)
+            VocabChromeReplaceExe(ctx, temp, sourceHash)
             VocabChromeWriteAtomic(ctx["receipt"], Jxon_Dump(Map("source", sourceHash, "exe", exeHash)))
         } finally {
             if FileExist(temp)

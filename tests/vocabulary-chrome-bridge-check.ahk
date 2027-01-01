@@ -25,6 +25,31 @@ NoCompile(*) {
 FailCompile(*) {
     throw Error("Synthetic compiler failure")
 }
+global testHostLock := 0
+ReleaseTestHostLock(*) {
+    global testHostLock
+    if testHostLock {
+        DllCall("CloseHandle", "ptr", testHostLock)
+        testHostLock := 0
+    }
+}
+CompileWithHostLock(mode, ctx, temp) {
+    global testHostLock
+    VocabChromeCompile(ctx, temp)
+    ; Deny delete-sharing only on the scratch host, after compilation, so the
+    ; actual atomic replacement encounters a real Windows file lock.
+    testHostLock := DllCall("CreateFileW", "str", ctx["exe"], "uint", 0x80000000,
+        "uint", 1, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
+    if testHostLock = -1 {
+        err := A_LastError
+        testHostLock := 0
+        throw OSError(err)
+    }
+    if mode = "transient"
+        SetTimer(ReleaseTestHostLock, -500)
+    else if mode = "source-changed"
+        SetTimer(() => FileAppend(Chr(10) "// changed during replacement" Chr(10), ctx["source"], "UTF-8-RAW"), -200)
+}
 base := A_Temp "\vocab-chrome-managed-test-" DllCall("GetCurrentProcessId", "uint")
 key := "HKCU\Software\AI-Tools\SubtitleMineTest-" DllCall("GetCurrentProcessId", "uint")
 ctx := VocabChromeContext(base "\host", key, base "\NativeHost.cs")
@@ -54,6 +79,32 @@ try {
     Check(failed, "Compiler failure not surfaced")
     Check(VocabChromeHash(ctx["exe"]) = hash && VocabChromeRegistered(ctx), "Failed compile damaged previous host")
     Check(VocabChromeEnsureInstalled(ctx), "Recovery did not compile source change")
+    FileAppend(Chr(10) "// transient lock change" Chr(10), ctx["source"], "UTF-8-RAW")
+    try {
+        Check(VocabChromeEnsureInstalled(ctx, CompileWithHostLock.Bind("transient")), "Transient lock did not recover")
+        Check(!testHostLock && !VocabChromeEnsureInstalled(ctx, NoCompile), "Bridge receipt not verified after lock recovery")
+    } finally ReleaseTestHostLock()
+    hash := VocabChromeHash(ctx["exe"])
+    receiptText := FileRead(ctx["receipt"], "UTF-8")
+    FileAppend(Chr(10) "// persistent lock change" Chr(10), ctx["source"], "UTF-8-RAW")
+    failed := false, started := DllCall("GetTickCount64", "uint64")
+    try VocabChromeEnsureInstalled(ctx, CompileWithHostLock.Bind("persistent"))
+    catch as e
+        failed := e is OSError
+    finally ReleaseTestHostLock()
+    elapsed := DllCall("GetTickCount64", "uint64") - started
+    Check(failed && elapsed >= 2800 && elapsed < 15000, "Persistent lock did not fail within bounded retry")
+    Check(VocabChromeHash(ctx["exe"]) = hash && FileRead(ctx["receipt"], "UTF-8") = receiptText,
+        "Persistent lock damaged previous host or receipt")
+    failed := false
+    try VocabChromeEnsureInstalled(ctx, CompileWithHostLock.Bind("source-changed"))
+    catch as e
+        failed := InStr(e.Message, "AI Tools changed during the bridge build") != 0
+    finally ReleaseTestHostLock()
+    Check(failed && VocabChromeHash(ctx["exe"]) = hash && FileRead(ctx["receipt"], "UTF-8") = receiptText,
+        "Changed source during replacement installed stale bridge or damaged receipt")
+    Check(VocabChromeEnsureInstalled(ctx), "Repair after lock failure did not compile")
+    FileAppend("PASS bounded native host replacement: transient recovery, permanent rollback, stale-build rejection" Chr(10), "*")
     VocabChromeWriteAtomic(ctx["receipt"], "[]")
     Check(VocabChromeEnsureInstalled(ctx), "Corrupt receipt not recovered")
     RegWrite("C:\unrelated\host.json", "REG_SZ", key)
