@@ -267,5 +267,6 @@ VocabChromeSettingsDialog(*) {
         g.OnEvent("Escape", (*) => (g.Hide(), 1))
     }
     controls["status"].Text := VocabChromeSettingsStatus()
+    UIThemeApply(g)
     g.Show()
 }

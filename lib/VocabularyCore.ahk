@@ -2,8 +2,10 @@
 ; No provider configuration or credential duplication. Only user-approved source
 ; text is sent; no source app is edited by this feature.
 
+#Include %A_LineFile%\..\Appearance.ahk
+
 VocabNewState() {
-    return Map("version", 1, "target", "German", "translation", "English", "deck", "", "model", "", "fields", ["", "", "", ""], "queue", [], "autoGenerate", false, "autoCorrectSource", false)
+    return Map("version", 1, "target", "German", "translation", "English", "deck", "", "model", "", "fields", ["", "", "", ""], "queue", [], "autoGenerate", false, "autoCorrectSource", false, "appearance", "system")
 }
 
 ; Optional local preference. Missing (existing installations) or malformed
@@ -57,6 +59,7 @@ VocabLoadState(path := "") {
     }
     state["autoGenerate"] := VocabAutoGenerateEnabled(state)
     state["autoCorrectSource"] := VocabAutoCorrectEnabled(state)
+    state["appearance"] := UIThemeNormalize(state.Get("appearance", "system"))
     return state
 }
 
