@@ -235,7 +235,7 @@ UIThemeApply(g, primary := unset) {
             ; Also set the AHK native text color so static disclosure labels
             ; retain contrast even when no CTLCOLOR callback is dispatched.
             ctrl.SetFont(contrast ? "cDefault" : "c" Format("{:06X}", p["text"]))
-        } else if type = "DropDownList" {
+        } else if type = "DDL" {
             UIThemeSetNative(ctrl.Hwnd, dark ? "DarkMode_CFD" : "")
             UIThemeSubclass(ctrl.Hwnd, 3)
         } else if type = "Edit" || type = "ComboBox" || type = "Slider" {
@@ -469,7 +469,6 @@ UIThemeListDraw(ctrl, nm) {
     ; Draw each full visible row from the native header geometry. Suppress
     ; only default painting, never the underlying selected/focused state.
     row := NumGet(nm,A_PtrSize=8?56:36,"UPtr")
-    state := NumGet(nm,A_PtrSize=8?64:40,"UInt")
     nativeState := SendMessage(0x102C,row,3,ctrl.Hwnd) ; LVM_GETITEMSTATE
     hdc := NumGet(nm,A_PtrSize=8?32:16,"Ptr")
     rc := UIThemeCopyRect(nm+(A_PtrSize=8?40:20))
@@ -526,7 +525,7 @@ UIThemeDrawComboItem(wParam, data, msg, hwnd) {
     if !data || NumGet(data,0,"UInt")!=3 ; ODT_COMBOBOX
         return
     child := NumGet(data,A_PtrSize=8?24:20,"Ptr"), ctrl := GuiCtrlFromHwnd(child)
-    if !IsObject(ctrl) || ctrl.Type!="DropDownList" || !ctrl.HasOwnProp("_aiThemeCombo")
+    if !IsObject(ctrl) || ctrl.Type!="DDL" || !ctrl.HasOwnProp("_aiThemeCombo")
         return
     item := NumGet(data,8,"UInt"), state := NumGet(data,16,"UInt")
     hdc := NumGet(data,A_PtrSize=8?32:24,"Ptr")
@@ -562,7 +561,6 @@ UIThemeComboText(hwnd) {
 }
 
 UIThemePaintCombo(ctrl, hdc, rc) {
-    global _uiThemeTraceCombo
     p := UIThemePalette(), enabled := ctrl.Enabled
     DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(enabled?p["input"]:p["disabledBg"]))
     focus := DllCall("GetFocus","ptr")=ctrl.Hwnd
@@ -573,25 +571,7 @@ UIThemePaintCombo(ctrl, hdc, rc) {
     arrowWidth := Max(16,Round(24*dpi/96))
     NumPut("Int",right-arrowWidth,textRect,8)
     DllCall("InflateRect","ptr",textRect,"int",-4,"int",-1)
-    selectedText := UIThemeComboText(ctrl.Hwnd)
-    ; Combo boxes may have their own internal drawing state; render text
-    ; with a saved HDC state and an explicit font, color and mapping.
-    saved := DllCall("gdi32\SaveDC","ptr",hdc,"int")
-    try {
-        font := SendMessage(0x31,0,0,ctrl.Hwnd)
-        if font
-            DllCall("gdi32\SelectObject","ptr",hdc,"ptr",font,"ptr")
-        DllCall("gdi32\SetBkMode","ptr",hdc,"int",1)
-        DllCall("gdi32\SetTextColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]))
-        drawn := DllCall("DrawTextW","ptr",hdc,"wstr",selectedText,"int",StrLen(selectedText),"ptr",textRect,"uint",0x4|0x20|0x8000|0x800,"int")
-        if IsSet(_uiThemeTraceCombo) && _uiThemeTraceCombo {
-            clip := Buffer(16,0), clipType := DllCall("gdi32\GetClipBox","ptr",hdc,"ptr",clip,"int")
-            FileAppend("Combo paint: text=" selectedText "; dpi=" dpi "; rect=" NumGet(textRect,0,"Int") "," NumGet(textRect,4,"Int") "," NumGet(textRect,8,"Int") "," NumGet(textRect,12,"Int") "; result=" drawn "; clip=" clipType " " NumGet(clip,0,"Int") "," NumGet(clip,4,"Int") "," NumGet(clip,8,"Int") "," NumGet(clip,12,"Int") "; font=" font "`n","*")
-        }
-    } finally {
-        if saved
-            DllCall("gdi32\RestoreDC","ptr",hdc,"int",saved)
-    }
+    UIThemeControlText(ctrl,hdc,textRect,UIThemeComboText(ctrl.Hwnd),enabled?p["text"]:p["disabled"],0x4|0x20|0x8000|0x800)
     center := right-Floor(arrowWidth/2), middle := Floor(bottom/2)
     old := DllCall("gdi32\SelectObject","ptr",hdc,"ptr",DllCall("gdi32\GetStockObject","int",19,"ptr"),"ptr")
     previous := DllCall("gdi32\SetDCPenColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]),"uint")

@@ -130,18 +130,20 @@ try {
         SendMessage(0x200,0,0x00050005,secondary.Hwnd) ; native WM_MOUSEMOVE
         CheckPaletteRegion(secondary.Hwnd,"actual hovered secondary button",UIThemeColors("dark")["hover"])
         SendMessage(0x2A3,0,0,secondary.Hwnd) ; leave
+        Check("native dropdown control type",combo.Type,"DDL")
         Check("native dropdown preserves selection",combo.Text,"System")
         Check("native dropdown selected string",UIThemeComboText(combo.Hwnd),"System")
         boxRc := Buffer(16,0)
         DllCall("GetClientRect","ptr",combo.Hwnd,"ptr",boxRc)
-        FileAppend("Dropdown client " NumGet(boxRc,8,"Int") "x" NumGet(boxRc,12,"Int") ", field height " SendMessage(0x154,-1,0,combo.Hwnd) "`n","*")
+        ; Exclude arrow, focus and border: an empty label must not pass.
+        NumPut("Int",NumGet(boxRc,8,"Int")-Max(16,Round(24*A_ScreenDPI/96)),boxRc,8)
+        Check("native dropdown field height",SendMessage(0x154,-1,0,combo.Hwnd)>10,true)
         CheckOwnerDrawCombo(combo,testGui)
-        global _uiThemeTraceCombo := true
-        CheckPaletteRegion(combo.Hwnd,"actual closed dropdown",UIThemeColors("dark")["input"])
-        _uiThemeTraceCombo := false
+        CheckOpenCombo(combo)
+        CheckPaletteRegion(combo.Hwnd,"actual closed dropdown label",UIThemeColors("dark")["input"],boxRc)
         combo.Choose(3)
         Check("native dropdown selection changes",combo.Text,"Dark")
-        CheckPaletteRegion(combo.Hwnd,"changed dropdown",UIThemeColors("dark")["input"])
+        CheckPaletteRegion(combo.Hwnd,"changed dropdown label",UIThemeColors("dark")["input"],boxRc)
         UIThemeSetMode("light")
         Check("dropdown selection preserved on light",combo.Text,"Dark")
         UIThemeSetMode("dark")
@@ -318,4 +320,20 @@ CheckOwnerDrawCombo(combo,g) {
         DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
         DllCall("gdi32\DeleteObject","ptr",bmp),DllCall("gdi32\DeleteDC","ptr",dc)
     }
+}
+
+CheckOpenCombo(combo) {
+    info := Buffer(A_PtrSize=8?64:52,0), NumPut("UInt",info.Size,info)
+    Check("native dropdown window metadata",DllCall("GetComboBoxInfo","ptr",combo.Hwnd,"ptr",info),1)
+    list := NumGet(info,A_PtrSize=8?56:48,"Ptr")
+    Check("native dropdown list window",list!=0,true)
+    SendMessage(0x14F,1,0,combo.Hwnd)
+    try {
+        Check("native dropdown opens",SendMessage(0x157,0,0,combo.Hwnd),1)
+        rc := Buffer(16,0)
+        Check("native popup item geometry",SendMessage(0x198,0,rc.Ptr,list)>=0,true)
+        Check("native popup item height",NumGet(rc,12,"Int")-NumGet(rc,4,"Int")>10,true)
+        Check("native popup list contains choices",SendMessage(0x18B,0,0,list),3)
+    } finally SendMessage(0x14F,0,0,combo.Hwnd)
+    Check("native dropdown closes",SendMessage(0x157,0,0,combo.Hwnd),0)
 }
