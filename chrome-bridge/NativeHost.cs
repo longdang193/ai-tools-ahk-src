@@ -62,9 +62,48 @@ internal static class NativeHost {
         }
         return total<=6000;
     }
+    private static bool ValidSmartText(object value, int max) {
+        var text=value as string;
+        if (text==null || text.Length>max) return false;
+        for (int i=0; i<text.Length; i++) {
+            char ch=text[i];
+            if ((Char.IsControl(ch) && ch!='\t' && ch!='\r' && ch!='\n') || Char.IsLowSurrogate(ch)) return false;
+            if (Char.IsHighSurrogate(ch) && (i+1>=text.Length || !Char.IsLowSurrogate(text[++i]))) return false;
+        }
+        return true;
+    }
+    private static bool ValidSmartFingerprint(object value) {
+        var text=value as string;
+        return text!=null && text.Length==32 && text.All(ch => (ch>='0' && ch<='9') || (ch>='a' && ch<='f'));
+    }
+    private static bool ValidSmartMerge(Dictionary<string,object> payload) {
+        object type, fingerprint, language, context, items;
+        if (payload==null || !payload.TryGetValue("type",out type)) return false;
+        if (Equals(type,"smart_merge_context")) return payload.Count==1;
+        if (!Equals(type,"smart_merge") || payload.Count!=5 || !payload.TryGetValue("fingerprint",out fingerprint)
+            || !ValidSmartFingerprint(fingerprint) || !payload.TryGetValue("language",out language) || !(language is string)
+            || !"en de vi es fr it pt nl ja ko zh ru pl ar tr".Split(' ').Contains((string)language)
+            || !payload.TryGetValue("context",out context) || !ValidSmartText(context,1000)
+            || !payload.TryGetValue("items",out items)) return false;
+        var rows=items as System.Collections.IList;
+        if (rows==null || rows.Count<1 || rows.Count>8) return false;
+        int total=((string)context).Length;
+        var ids=new HashSet<int>();
+        foreach (object row in rows) {
+            var item=row as Dictionary<string,object>;
+            object id,primary,support;
+            if (item==null || item.Count!=3 || !item.TryGetValue("id",out id) || !(id is int) || (int)id<0 || !ids.Add((int)id)
+                || !item.TryGetValue("primary",out primary) || !item.TryGetValue("support",out support)
+                || !ValidSmartText(primary,1200) || !ValidSmartText(support,1200)
+                || (String.IsNullOrWhiteSpace((string)primary) && String.IsNullOrWhiteSpace((string)support))) return false;
+            total+=((string)primary).Length+((string)support).Length;
+        }
+        return total<=6000;
+    }
     private static string Reply(string status) { return "{\"status\":\""+status+"\"}"; }
-    private static string Translation(Dictionary<string,object> payload, JavaScriptSerializer serializer) {
-        if (!ValidTranslation(payload)) return Reply("invalid");
+    private static string SubtitleOperation(Dictionary<string,object> payload, JavaScriptSerializer serializer, string rawSmartJson=null) {
+        bool smart=rawSmartJson!=null;
+        if (!(smart?ValidSmartMerge(payload):ValidTranslation(payload))) return Reply("invalid");
         IntPtr hwnd=FindWindow("AutoHotkeyGUI",Receiver);
         if (hwnd==IntPtr.Zero) return Reply("not_running");
         string token=Guid.NewGuid().ToString("N");
@@ -74,8 +113,19 @@ internal static class NativeHost {
         using (var pipe=new NamedPipeServerStream("AI-Tools-Subtitle-"+token,PipeDirection.In,1,
                 PipeTransmissionMode.Byte,PipeOptions.Asynchronous,65536,65536,security)) {
             var connection=pipe.BeginWaitForConnection(null,null);
-            payload["reply"]=token;
-            string canonical=serializer.Serialize(payload);
+            string canonical;
+            if (smart) {
+                // Preserve the exact request JSON until the stricter AHK
+                // decoder checks it; dictionary serialization would otherwise
+                // erase duplicate keys or permissively parsed primitive types.
+                string raw=rawSmartJson.Trim();
+                if (!raw.StartsWith("{") || !raw.EndsWith("}")) return Reply("invalid");
+                canonical=raw.Substring(0,raw.Length-1)+",\"reply\":\""+token+"\"}";
+            } else {
+                payload["reply"]=token;
+                canonical=serializer.Serialize(payload);
+            }
+            if ((canonical.Length+1)*2>65536) return Reply("invalid");
             IntPtr pointer=Marshal.StringToCoTaskMemUni(canonical);
             try {
                 var data=new CopyData { Tag=new IntPtr(0x56434D32), Size=(canonical.Length+1)*2, Data=pointer };
@@ -132,7 +182,9 @@ internal static class NativeHost {
                     var payload=serializer.Deserialize<Dictionary<string,object>>(json);
                     object type;
                     if (payload!=null && payload.TryGetValue("type",out type) && Equals(type,"translate"))
-                        responseJson=Translation(payload,serializer);
+                        responseJson=SubtitleOperation(payload,serializer);
+                    else if (payload!=null && payload.TryGetValue("type",out type) && (Equals(type,"smart_merge") || Equals(type,"smart_merge_context")))
+                        responseJson=SubtitleOperation(payload,serializer,json);
                     else status=Mine(json);
                 }
             }

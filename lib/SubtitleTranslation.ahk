@@ -1,8 +1,9 @@
-; Bounded background translation using the existing AI Tools provider settings.
+; Bounded background subtitle operations using the existing AI Tools provider settings.
+#Include %A_LineFile%\..\SubtitleSmartMerge.ahk
 ; One request globally; no foreground capture state, popups, retries or logging.
 global _subtitleTranslation := ""
 global SUBTITLE_PROVIDER_MAX_BYTES := 262144, SUBTITLE_PIPE_MAX_BYTES := 65536
-_vocabChromeTranslator := VocabChromeTranslate
+_vocabChromeTranslator := VocabChromeSubtitleOperation
 _vocabChromeTranslationCancel := VocabChromeTranslationCancel
 
 VocabChromeTranslationValid(p) {
@@ -26,13 +27,31 @@ VocabChromeTranslationValid(p) {
     return total <= 6000
 }
 
+VocabChromeSubtitleOperation(p) {
+    ; All background operations share one admission slot and cancellation.
+    if !(p is Map)
+        return 0
+    if p.Get("type", "")="translate"
+        return VocabChromeTranslate(p)
+    if !VocabSmartMergeValid(p)
+        return 0
+    return VocabChromeSubtitleAdmit(p)
+}
+
 VocabChromeTranslate(p) {
-    global _subtitleTranslation, _vocabChromeManaging
     if !VocabChromeTranslationValid(p)
         return 0
+    return VocabChromeSubtitleAdmit(p)
+}
+
+VocabChromeSubtitleNow() => DllCall("GetTickCount64","UInt64")
+VocabChromeSubtitleExpired(request) => VocabChromeSubtitleNow() >= request["deadline"]
+
+VocabChromeSubtitleAdmit(p) {
+    global _subtitleTranslation, _vocabChromeManaging
     if _vocabChromeManaging || IsObject(_subtitleTranslation)
         return 2
-    request := Map("payload", p, "req", "", "timer", "", "deadline", A_TickCount+25000)
+    request := Map("payload", p, "req", "", "timer", "", "deadline", VocabChromeSubtitleNow()+25000)
     _subtitleTranslation := request
     SetTimer(VocabChromeTranslationStart.Bind(request), -1)
     return 1
@@ -73,14 +92,19 @@ VocabChromeTranslationFinish(request, status, texts := unset) {
     request["timer"] := ""
     if IsObject(request["req"]) {
         try {
-            if request["req"].readyState != 4
+            if !APIRequestReady(request["req"],request.Get("strictTransport",false))
                 request["req"].abort()
         }
     }
     request["req"] := ""
     _subtitleTranslation := ""
     result := Map("status", status)
-    if IsSet(texts)
+    kind := request["payload"]["type"]
+    if status="ok" && kind!="translate" {
+        result["fingerprint"] := request["fingerprint"]
+        if kind="smart_merge" && IsSet(texts)
+            result["items"] := texts
+    } else if IsSet(texts)
         result["texts"] := texts
     try VocabChromeTranslationReply(request["payload"]["reply"], result)
 }
@@ -128,13 +152,28 @@ VocabChromeTranslationStart(request) {
     global _subtitleTranslation
     if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
         return
+    if VocabChromeSubtitleExpired(request) {
+        VocabChromeTranslationFinish(request,"timeout")
+        return
+    }
     p := request["payload"]
     try {
-        prepared := VocabChromeTranslationPrepare(p)
+        if p["type"]="smart_merge_context" {
+            ; A receipt only: no HTTP request or provider readiness probe.
+            prepared := VocabSmartMergeContext()
+            request["fingerprint"] := prepared["fingerprint"]
+            VocabChromeTranslationFinish(request,VocabChromeSubtitleExpired(request) ? "timeout" : "ok")
+            return
+        }
+        smart := p["type"]="smart_merge"
+        prepared := smart ? VocabSmartMergePrepare(p) : VocabChromeTranslationPrepare(p)
         provider := prepared["provider"], endpoint := prepared["endpoint"]
         body := prepared["body"], apiKey := prepared["apiKey"]
-        req := ComObject("Msxml2.ServerXMLHTTP")
-        req.open("POST", endpoint, true)
+        ; Smart Merge explicitly disallows redirects so a configured endpoint
+        ; cannot replay subtitle evidence or credentials onto another host.
+        req := smart ? APICreateTransport(endpoint,true) : ComObject("Msxml2.ServerXMLHTTP")
+        if !smart
+            req.open("POST", endpoint, true)
         req.SetRequestHeader("Content-Type", "application/json")
         for name, value in GetProviderAuthHeaders(provider, apiKey)
             req.SetRequestHeader(name, value)
@@ -143,13 +182,39 @@ VocabChromeTranslationStart(request) {
             return
         request["req"] := req
         request["provider"] := provider
-        req.send(VocabJson(body))
+        request["strictTransport"] := smart
+        if smart
+            request["fingerprint"] := prepared["fingerprint"]
+        ; Serialize outside the guard; a deferred start or expensive
+        ; preparation must never authorize HTTP after the admission deadline.
+        serialized := VocabJson(body)
+        priorCritical := A_IsCritical
+        Critical("On")
+        try {
+            if !IsObject(_subtitleTranslation) || _subtitleTranslation!=request
+                return
+            if VocabChromeSubtitleExpired(request) {
+                VocabChromeTranslationFinish(request,"timeout")
+                return
+            }
+            if smart && !VocabSmartMergeCurrent(request["fingerprint"]) {
+                VocabChromeTranslationFinish(request,"stale_config")
+                return
+            }
+            ; Configuration resolution may have taken time. Check again at
+            ; the final dispatch boundary for both background operations.
+            if VocabChromeSubtitleExpired(request) {
+                VocabChromeTranslationFinish(request,"timeout")
+                return
+            }
+            req.send(serialized)
+        } finally Critical(priorCritical)
         if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
             return
         request["timer"] := VocabChromeTranslationPoll.Bind(request)
         SetTimer(request["timer"], 100)
-    } catch {
-        VocabChromeTranslationFinish(request, "provider_unavailable")
+    } catch as err {
+        VocabChromeTranslationFinish(request,VocabChromeSubtitleExpired(request) ? "timeout" : (err is ValueError && err.Extra="stale_config" ? "stale_config" : "provider_unavailable"))
     }
 }
 
@@ -293,13 +358,16 @@ VocabChromeTranslationPoll(request) {
     global _subtitleTranslation, SUBTITLE_PROVIDER_MAX_BYTES
     if !IsObject(_subtitleTranslation) || _subtitleTranslation != request
         return
-    if A_TickCount >= request["deadline"] {
+    if VocabChromeSubtitleExpired(request) {
         VocabChromeTranslationFinish(request, "timeout")
         return
     }
     try {
         req := request["req"]
-        state := req.readyState
+        smart := request.Get("strictTransport",false)
+        ; WinHttp exposes completion but not streaming readyState. Read the
+        ; raw byte count before decoding, as with the legacy MSXML transport.
+        state := smart ? (APIRequestReady(req,true) ? 4 : 0) : req.readyState
         ; When available, reject declared oversized bodies before waiting for
         ; completion. A missing/misleading Content-Length never bypasses the
         ; raw byte-size check below (MSXML buffers the response internally).
@@ -324,11 +392,36 @@ VocabChromeTranslationPoll(request) {
             VocabChromeTranslationFinish(request, "response_too_large")
             return
         }
-        result := VocabChromeTranslationParse(req.responseText, request["provider"], request["payload"]["texts"].Length)
-        VocabChromeTranslationFinish(request, "ok", result)
+        if smart {
+            if !VocabSmartMergeCurrent(request["fingerprint"]) {
+                VocabChromeTranslationFinish(request,"stale_config")
+                return
+            }
+            result := VocabSmartMergeParse(req.responseText,request["provider"],request["payload"])
+            ; Parsing can yield to another normal thread: recheck the receipt
+            ; immediately before publishing a result to the browser.
+            priorCritical := A_IsCritical
+            Critical("On")
+            try {
+                if VocabChromeSubtitleExpired(request)
+                    VocabChromeTranslationFinish(request,"timeout")
+                else if !VocabSmartMergeCurrent(request["fingerprint"])
+                    VocabChromeTranslationFinish(request,"stale_config")
+                else if VocabChromeSubtitleExpired(request)
+                    VocabChromeTranslationFinish(request,"timeout")
+                else
+                    VocabChromeTranslationFinish(request,"ok",result)
+            } finally Critical(priorCritical)
+        } else {
+            result := VocabChromeTranslationParse(req.responseText, request["provider"], request["payload"]["texts"].Length)
+            if VocabChromeSubtitleExpired(request)
+                VocabChromeTranslationFinish(request,"timeout")
+            else
+                VocabChromeTranslationFinish(request,"ok",result)
+        }
     } catch as err {
         status := err is ValueError ? err.Extra : ""
-        allowed := "^(response_too_large|provider_error|invalid_response|empty_response|provider_refused|response_truncated|invalid_json|translation_count_mismatch|invalid_translation)$"
+        allowed := "^(response_too_large|provider_error|invalid_response|empty_response|provider_refused|response_truncated|invalid_json|translation_count_mismatch|invalid_translation|merge_count_mismatch|invalid_merge|stale_config)$"
         VocabChromeTranslationFinish(request, RegExMatch(status, allowed) ? status : "invalid_response")
     }
 }

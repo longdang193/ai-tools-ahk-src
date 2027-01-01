@@ -507,8 +507,12 @@ UIThemeDropDown(g, options, items) {
         old := font ? DllCall("gdi32\SelectObject","ptr",dc,"ptr",font,"ptr") : 0
         try {
             tm := Buffer(60,0)
-            if DllCall("gdi32\GetTextMetricsW","ptr",dc,"ptr",tm)
-                SendMessage(0x153,0,Max(SendMessage(0x154,0,0,ctrl.Hwnd),NumGet(tm,0,"Int")+4),ctrl.Hwnd)
+            if DllCall("gdi32\GetTextMetricsW","ptr",dc,"ptr",tm) {
+                height := NumGet(tm,0,"Int")+Max(4,Round(4*A_ScreenDPI/96))
+                SendMessage(0x153,0,Max(SendMessage(0x154,0,0,ctrl.Hwnd),height),ctrl.Hwnd)
+                ; Owner-draw also requires a valid selection-field height.
+                SendMessage(0x153,-1,Max(SendMessage(0x154,-1,0,ctrl.Hwnd),height),ctrl.Hwnd)
+            }
         } finally {
             if old
                 DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
@@ -545,6 +549,18 @@ UIThemeDrawComboItem(wParam, data, msg, hwnd) {
 }
 UIThemeSystemColor(index) => UIThemeRgb(DllCall("GetSysColor","int",index,"uint"))
 
+UIThemeComboText(hwnd) {
+    item := SendMessage(0x147,0,0,hwnd) ; CB_GETCURSEL
+    if item<0 || item=0xFFFFFFFF
+        return ""
+    length := SendMessage(0x149,item,0,hwnd)
+    if length<=0
+        return ""
+    buf := Buffer((length+1)*2,0)
+    SendMessage(0x148,item,buf.Ptr,hwnd)
+    return StrGet(buf,"UTF-16")
+}
+
 UIThemePaintCombo(ctrl, hdc, rc) {
     p := UIThemePalette(), enabled := ctrl.Enabled
     DllCall("FillRect","ptr",hdc,"ptr",rc,"ptr",UIThemeBrush(enabled?p["input"]:p["disabledBg"]))
@@ -556,7 +572,7 @@ UIThemePaintCombo(ctrl, hdc, rc) {
     arrowWidth := Max(16,Round(24*dpi/96))
     NumPut("Int",right-arrowWidth,textRect,8)
     DllCall("InflateRect","ptr",textRect,"int",-4,"int",-1)
-    UIThemeControlText(ctrl,hdc,textRect,ctrl.Text,enabled?p["text"]:p["disabled"],0x4|0x20|0x8000|0x800)
+    UIThemeControlText(ctrl,hdc,textRect,UIThemeComboText(ctrl.Hwnd),enabled?p["text"]:p["disabled"],0x4|0x20|0x8000|0x800)
     center := right-Floor(arrowWidth/2), middle := Floor(bottom/2)
     old := DllCall("gdi32\SelectObject","ptr",hdc,"ptr",DllCall("gdi32\GetStockObject","int",19,"ptr"),"ptr")
     previous := DllCall("gdi32\SetDCPenColor","ptr",hdc,"uint",UIThemeRgb(enabled?p["text"]:p["disabled"]),"uint")

@@ -130,8 +130,12 @@ try {
         SendMessage(0x200,0,0x00050005,secondary.Hwnd) ; native WM_MOUSEMOVE
         CheckPaletteRegion(secondary.Hwnd,"actual hovered secondary button",UIThemeColors("dark")["hover"])
         SendMessage(0x2A3,0,0,secondary.Hwnd) ; leave
-        CheckPaletteRegion(combo.Hwnd,"actual closed dropdown",UIThemeColors("dark")["input"])
         Check("native dropdown preserves selection",combo.Text,"System")
+        Check("native dropdown selected string",UIThemeComboText(combo.Hwnd),"System")
+        boxRc := Buffer(16,0)
+        DllCall("GetClientRect","ptr",combo.Hwnd,"ptr",boxRc)
+        FileAppend("Dropdown client " NumGet(boxRc,8,"Int") "x" NumGet(boxRc,12,"Int") ", field height " SendMessage(0x154,-1,0,combo.Hwnd) "`n","*")
+        CheckPaletteRegion(combo.Hwnd,"actual closed dropdown",UIThemeColors("dark")["input"])
         combo.Choose(3)
         Check("native dropdown selection changes",combo.Text,"Dark")
         CheckPaletteRegion(combo.Hwnd,"changed dropdown",UIThemeColors("dark")["input"])
