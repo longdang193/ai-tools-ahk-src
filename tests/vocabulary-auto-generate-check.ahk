@@ -281,7 +281,10 @@ CheckStudySettings(w,german) {
     english := "The weary traveler bade his companions farewell and set forth ere dawn."
     Check("existing installation migrates to fixed pair",VocabStudy(_vocabState)["mode"],"German")
     Check("pinned model loaded",IsObject(VocabLanguageModel()),true)
-    Check("German detected offline",VocabDetectLanguage(german),"German")
+    normalized := Trim(RegExReplace(StrLower(VocabNfc(german)),"[^\p{L}\p{M}]+"," "))
+    Check("German normalization is exact",normalized,"obwohl ich anfangs zweifel hatte stellte sich die entscheidung im nachhinein als richtig heraus")
+    Check("whole German passage score",VocabModelClassify(VocabLanguageModel(),normalized,8),"de")
+    Check("German detected offline",VocabDetectLanguageChecked(german),"German")
     Check("English detected offline",VocabDetectLanguage(english),"English")
     Check("isolated homograph abstains",VocabDetectLanguage("Gift"),"")
     Check("Japanese script identified",VocabDetectLanguage("私は日本語を勉強しています。"),"Japanese")

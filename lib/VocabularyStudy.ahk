@@ -217,60 +217,64 @@ VocabHanClassify(profiles,text,han) {
 }
 
 VocabDetectLanguage(raw) {
+    try return VocabDetectLanguageChecked(raw)
+    catch
+        return ""
+}
+
+; Separate fail-closed wrapper from the pure detector so native tests can
+; surface the exact cause of an unsupported runtime or invalid model.
+VocabDetectLanguageChecked(raw) {
     if raw="" || StrLen(raw)>4000
         return ""
-    try {
-        text := StrLower(VocabNfc(raw))
-        letters := RegExReplace(text,"[^\p{L}]")
-        latin := StrLen(RegExReplace(letters,"[^\p{Latin}]"))
-        kana := StrLen(RegExReplace(letters,"[^\p{Hiragana}\p{Katakana}]"))
-        hangul := StrLen(RegExReplace(letters,"[^\p{Hangul}]"))
-        han := StrLen(RegExReplace(letters,"[^\p{Han}]"))
-        eastern := kana+hangul+han
-        if StrLen(letters)!=latin+eastern
-            return ""
-        if eastern {
-            if latin || (kana && hangul)
-                return ""
-            if kana>=2 && eastern>=4
-                return "Japanese"
-            if hangul>=3 && !kana
-                return "Korean"
-            profiles := VocabLanguageModel()
-            return !kana && !hangul && IsObject(profiles) ? VocabHanClassify(profiles,text,han) : ""
-        }
-        normalized := Trim(RegExReplace(text,"[^\p{L}\p{M}]+"," "))
-        if latin<8 || !InStr(normalized," ")
-            return ""
-        profiles := VocabLanguageModel()
-        if !IsObject(profiles)
-            return ""
-        names := Map("de","German","en","English","vi","Vietnamese","fr","French","es","Spanish","it","Italian")
-        result := VocabModelClassify(profiles,normalized,8)
-        if !names.Has(result)
-            return ""
-        words := StrSplit(normalized," ")
-        if words.Length>=4 {
-            half := Floor(words.Length/2)
-            left := VocabModelClassify(profiles,VocabJoinWords(words,1,half),5)
-            right := VocabModelClassify(profiles,VocabJoinWords(words,half+1,words.Length),5)
-            if left!="" && right!="" && left!=right
-                return ""
-        }
-        if words.Length>=12 {
-            start := 1
-            loop {
-                end := Min(start+11,words.Length)
-                window := VocabModelClassify(profiles,VocabJoinWords(words,start,end),25)
-                if window!="" && window!=result
-                    return ""
-                if end=words.Length
-                    break
-                start += 6
-            }
-        }
-        return names[result]
-    } catch {
+    text := StrLower(VocabNfc(raw))
+    letters := RegExReplace(text,"[^\p{L}]")
+    latin := StrLen(RegExReplace(letters,"[^\p{Latin}]"))
+    kana := StrLen(RegExReplace(letters,"[^\p{Hiragana}\p{Katakana}]"))
+    hangul := StrLen(RegExReplace(letters,"[^\p{Hangul}]"))
+    han := StrLen(RegExReplace(letters,"[^\p{Han}]"))
+    eastern := kana+hangul+han
+    if StrLen(letters)!=latin+eastern
         return ""
+    if eastern {
+        if latin || (kana && hangul)
+            return ""
+        if kana>=2 && eastern>=4
+            return "Japanese"
+        if hangul>=3 && !kana
+            return "Korean"
+        profiles := VocabLanguageModel()
+        return !kana && !hangul && IsObject(profiles) ? VocabHanClassify(profiles,text,han) : ""
     }
+    normalized := Trim(RegExReplace(text,"[^\p{L}\p{M}]+"," "))
+    if latin<8 || !InStr(normalized," ")
+        return ""
+    profiles := VocabLanguageModel()
+    if !IsObject(profiles)
+        return ""
+    names := Map("de","German","en","English","vi","Vietnamese","fr","French","es","Spanish","it","Italian")
+    result := VocabModelClassify(profiles,normalized,8)
+    if !names.Has(result)
+        return ""
+    words := StrSplit(normalized," ")
+    if words.Length>=4 {
+        half := Floor(words.Length/2)
+        left := VocabModelClassify(profiles,VocabJoinWords(words,1,half),5)
+        right := VocabModelClassify(profiles,VocabJoinWords(words,half+1,words.Length),5)
+        if left!="" && right!="" && left!=right
+            return ""
+    }
+    if words.Length>=12 {
+        start := 1
+        loop {
+            end := Min(start+11,words.Length)
+            window := VocabModelClassify(profiles,VocabJoinWords(words,start,end),25)
+            if window!="" && window!=result
+                return ""
+            if end=words.Length
+                break
+            start += 6
+        }
+    }
+    return names[result]
 }

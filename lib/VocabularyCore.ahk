@@ -599,7 +599,6 @@ VocabFindQueueRow(state, entry, dest) {
             || StrCompare(d["model"], dest["model"], true) != 0
             || d["fields"].Length != dest["fields"].Length
             || StrCompare(d.Get("language",state.Get("legacyLanguage",state["target"])),dest.Get("language",state.Get("legacyLanguage",state["target"])),true)!=0
-            || !VocabSameTags(d,dest)
             continue
         sameFields := true
         for i, field in d["fields"] {
@@ -627,18 +626,6 @@ VocabValidateLanguageConflict(state,entry,dest) {
             && StrCompare(row["entry"]["expression"],entry["expression"],false)=0
             throw Error("Select different Anki note types for these learning languages; this expression already exists in another language.")
     }
-}
-
-VocabSameTags(left,right) {
-    if !left.Has("tags") && !right.Has("tags")
-        return true
-    a := left.Get("tags",["vocab-mining"]), b := right.Get("tags",["vocab-mining"])
-    if a.Length!=b.Length
-        return false
-    for i, tag in a
-        if StrCompare(tag,b[i],true)!=0
-            return false
-    return true
 }
 
 class VocabExportRejected extends Error {
