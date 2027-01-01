@@ -80,6 +80,12 @@ try {
     ; Verify the actual push-button custom draw operation renders the palette
     ; to a native HDC without replacing native button style or its Click event.
     testGui := Gui(,"Appearance fixture"), button := testGui.AddButton("w140 h35 Default","Generate")
+    autoGenerate := VocabAddAutoGenerateOption(testGui,VocabNewState())
+    autoCorrect := VocabAddAutoCorrectOption(testGui,VocabNewState())
+    disclosures := []
+    for _, ctrl in testGui
+        if ctrl.Type = "Text"
+            disclosures.Push(ctrl)
     global appearanceClicks := 0
     button.OnEvent("Click",CountAppearanceClick)
     style := DllCall("GetWindowLongW","ptr",button.Hwnd,"int",-16,"uint")
@@ -109,6 +115,17 @@ try {
     }
     SendMessage(0xF5,0,0,button.Hwnd),Sleep(50) ; BM_CLICK
     Check("native Click event still works",appearanceClicks,1)
+    if UIThemeEffective() != "contrast" {
+        CheckRenderedContrast(autoGenerate, "auto-generate checkbox", true)
+        CheckRenderedContrast(autoCorrect, "auto-fix checkbox", true)
+        for i, disclosure in disclosures
+            CheckRenderedContrast(disclosure, "settings disclosure " i, false)
+        beforeCheck := autoGenerate.Value
+        SendMessage(0xF5,0,0,autoGenerate.Hwnd),Sleep(50)
+        Check("native checkbox click toggles state",autoGenerate.Value,1-beforeCheck)
+        button.Focus()
+        CheckRenderedContrast(autoGenerate,"checked auto-generate checkbox",true)
+    }
     ; Warm both palettes, then repeatedly change theme and destroy modal GUIs.
     UIThemeSetMode("light"),UIThemeSetMode("dark"),Sleep(50)
     before := GuiResources(0)
@@ -150,4 +167,59 @@ ReportUnhandled(err, mode) {
 CountAppearanceClick(*) {
     global appearanceClicks
     appearanceClicks++
+}
+
+; Render the actual control through Windows WM_PRINTCLIENT into a native
+; bitmap. Inspect foreground pixels in the label (not its checkmark/focus
+; frame). This catches theme-controlled black-on-dark checkbox text.
+CheckRenderedContrast(ctrl,label,checkbox) {
+    rc := Buffer(16,0)
+    DllCall("GetClientRect","ptr",ctrl.Hwnd,"ptr",rc)
+    width := NumGet(rc,8,"Int"), height := NumGet(rc,12,"Int")
+    dc := DllCall("gdi32\CreateCompatibleDC","ptr",0,"ptr")
+    bmp := DllCall("gdi32\CreateBitmap","int",width,"int",height,"uint",1,"uint",32,"ptr",0,"ptr")
+    old := DllCall("gdi32\SelectObject","ptr",dc,"ptr",bmp,"ptr")
+    try {
+        expected := UIThemeRgb(UIThemeColors("dark")["window"])
+        DllCall("FillRect","ptr",dc,"ptr",rc,"ptr",UIThemeBrush(UIThemeColors("dark")["window"]))
+        ; WM_PRINTCLIENT sends actual paint notifications for the native
+        ; BUTTON/STATIC controls, unlike calling our customdraw function.
+        SendMessage(0x318,dc,0xC,ctrl.Hwnd)
+        startX := checkbox ? Round(24*A_ScreenDPI/96) : 2
+        bg := DllCall("gdi32\GetPixel","ptr",dc,"int",width-3,"int",2,"uint")
+        Check(label " rendered dark background", bg, expected)
+        colors := Map(), bright := 0, highest := 0.0
+        Loop height-6 {
+            y := A_Index+2
+            Loop Max(0,width-startX-4) {
+                x := startX+A_Index-1
+                pixel := DllCall("gdi32\GetPixel","ptr",dc,"int",x,"int",y,"uint")
+                if pixel = bg || pixel = 0xFFFFFFFF
+                    continue
+                if !colors.Has(pixel)
+                    colors[pixel] := ContrastRatio(pixel,bg)
+                ratio := colors[pixel]
+                if ratio>=4.5 && Luminance(pixel)>Luminance(bg)
+                    bright++
+                highest := Max(highest, ratio)
+            }
+        }
+        Check(label " readable text pixels", bright>=8, true)
+        FileAppend(label " rendered max contrast " Round(highest,2) ":1; " bright " readable foreground pixels.`n","*")
+    } finally {
+        DllCall("gdi32\SelectObject","ptr",dc,"ptr",old)
+        DllCall("gdi32\DeleteObject","ptr",bmp),DllCall("gdi32\DeleteDC","ptr",dc)
+    }
+}
+
+Luminance(color) {
+    return 0.2126*LinearChannel(color & 0xFF)+0.7152*LinearChannel((color>>8)&0xFF)+0.0722*LinearChannel((color>>16)&0xFF)
+}
+LinearChannel(x) {
+    x /= 255.0
+    return x<=0.04045 ? x/12.92 : ((x+0.055)/1.055)**2.4
+}
+ContrastRatio(a,b) {
+    a := Luminance(a), b := Luminance(b)
+    return (Max(a,b)+0.05)/(Min(a,b)+0.05)
 }

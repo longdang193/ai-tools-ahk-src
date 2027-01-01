@@ -84,7 +84,7 @@ UIThemeInstall() {
         OnMessage(message, UIThemeCtlColor)
     OnMessage(0x1A, UIThemeSettingChange) ; WM_SETTINGCHANGE
     OnMessage(0x31A, UIThemeSettingChange) ; WM_THEMECHANGED
-    OnMessage(0x82, UIThemeWindowDestroyed) ; WM_NCDESTROY
+    OnExit(UIThemeStopMonitoring)
 }
 
 UIThemeSettingChange(*) {
@@ -92,10 +92,14 @@ UIThemeSettingChange(*) {
     SetTimer(UIThemeRefresh, -1)
 }
 
-UIThemeWindowDestroyed(wParam, lParam, msg, hwnd) {
-    global _uiThemeWindows
-    if _uiThemeWindows.Has(hwnd)
-        _uiThemeWindows.Delete(hwnd)
+UIThemeStopMonitoring(*) {
+    SetTimer(UIThemeRefresh, 0)
+    for _, message in [0x133, 0x134, 0x135, 0x138]
+        OnMessage(message, UIThemeCtlColor, 0)
+    OnMessage(0x1A, UIThemeSettingChange, 0)
+    OnMessage(0x31A, UIThemeSettingChange, 0)
+    ; Brushes have a fixed palette bound and are reclaimed by Windows on
+    ; exit. Don't delete them while native windows may still be painting.
 }
 
 UIThemeSetMode(mode) {
@@ -128,7 +132,7 @@ UIThemeClass(hwnd) {
 
 UIThemeCtlColor(hdc, child, msg, hwnd) {
     global _uiThemeWindows, _uiThemeEffective
-    if !_uiThemeWindows.Has(hwnd) || _uiThemeEffective = "contrast"
+    if !IsSet(_uiThemeWindows) || !_uiThemeWindows.Has(hwnd) || !IsSet(_uiThemeEffective) || _uiThemeEffective = "contrast"
         return
     p := UIThemePalette()
     ; Read-only Edit sends WM_CTLCOLORSTATIC. Keep its input surface rather
@@ -197,14 +201,24 @@ UIThemeApply(g, primary := unset) {
             header := SendMessage(0x101F, 0, 0, ctrl.Hwnd)
             if header
                 UIThemeSetNative(header, dark ? "DarkMode_ItemsView" : "")
-        } else if type = "Button" {
+        } else if type = "Button" || type = "CheckBox" {
+            if type = "CheckBox" {
+                ; The themed checkbox paints its label itself, ignoring the
+                ; parent CTLCOLOR result. Use native custom draw for both
+                ; glyph and label, retaining BS_AUTOCHECKBOX behavior.
+                UIThemeSetNative(ctrl.Hwnd, dark ? "DarkMode_Explorer" : "")
+            }
             if !ctrl.HasOwnProp("_aiThemeDraw") {
                 ctrl._aiThemeDraw := true
                 ; Native push buttons notify NM_CUSTOMDRAW, without changing
                 ; default-button style, focus, hotkeys or native click events.
                 ctrl.OnNotify(-12, UIThemeButtonDraw)
             }
-        } else if type = "Edit" || type = "DropDownList" || type = "ComboBox" || type = "CheckBox" || type = "Slider" {
+        } else if type = "Text" {
+            ; Also set the AHK native text color so static disclosure labels
+            ; retain contrast even when no CTLCOLOR callback is dispatched.
+            ctrl.SetFont(contrast ? "cDefault" : "c" Format("{:06X}", p["text"]))
+        } else if type = "Edit" || type = "DropDownList" || type = "ComboBox" || type = "Slider" {
             UIThemeSetNative(ctrl.Hwnd, dark ? "DarkMode_Explorer" : "")
         } else if type = "Custom" && UIThemeClass(ctrl.Hwnd) = "RICHEDIT50W" {
             UIThemeRichColors(ctrl, ctrl.HasOwnProp("_aiThemeSpans") ? ctrl._aiThemeSpans : [])
@@ -228,34 +242,103 @@ UIThemeButtonDraw(ctrl, nm) {
     state := NumGet(nm, A_PtrSize = 8 ? 64 : 40, "UInt")
     p := UIThemePalette(), primary := ctrl.Gui._aiTheme.Has(ctrl.Hwnd)
     disabled := !DllCall("IsWindowEnabled", "ptr", ctrl.Hwnd) || (state & 4)
+    if ctrl.Type = "CheckBox" {
+        UIThemeCheckBoxDraw(ctrl, hdc, rc, state, p, disabled)
+        return 4
+    }
     fill := disabled ? p["disabledBg"] : (primary ? p["primary"] : ((state & 0x41) ? p["hover"] : p["button"]))
     fg := disabled ? p["disabled"] : (primary ? p["white"] : p["text"])
     DllCall("FillRect", "ptr", hdc, "ptr", rc, "ptr", UIThemeBrush(fill))
     DllCall("FrameRect", "ptr", hdc, "ptr", rc, "ptr", UIThemeBrush(primary && !disabled ? p["primary"] : p["border"]))
-    previousColor := DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", UIThemeRgb(fg), "uint")
+    padded := UIThemeCopyRect(rc)
+    DllCall("InflateRect", "ptr", padded, "int", -4, "int", -2)
+    UIThemeControlText(ctrl, hdc, padded, ctrl.Text, fg, 0x1 | 0x4 | 0x20 | 0x8000, !disabled && (state & 0x10))
+    return 4 ; CDRF_SKIPDEFAULT
+}
+
+UIThemeCopyRect(rc) {
+    dst := Buffer(16, 0)
+    Loop 4
+        NumPut("Int", NumGet(rc, (A_Index-1)*4, "Int"), dst, (A_Index-1)*4)
+    return dst
+}
+
+UIThemeCheckBoxDraw(ctrl, hdc, rc, state, p, disabled) {
+    DllCall("FillRect", "ptr", hdc, "ptr", rc, "ptr", UIThemeBrush(p["window"]))
+    left := NumGet(rc, 0, "Int"), top := NumGet(rc, 4, "Int"), bottom := NumGet(rc, 12, "Int")
+    dpi := A_ScreenDPI
+    try dpi := DllCall("GetDpiForWindow", "ptr", ctrl.Hwnd, "uint")
+    ; GetDpiForWindow may be unavailable on older Windows. Preserve the
+    ; native control size and use a DPI-scaled indicator and label gap.
+    if dpi < 48
+        dpi := A_ScreenDPI
+    size := Min(bottom-top-2, Max(10, Round(14*dpi/96)))
+    if size < 2
+        return
+    gap := Max(4, Round(6*dpi/96))
+    x := left+1, y := top + Floor((bottom-top-size)/2)
+    glyph := Buffer(16, 0)
+    NumPut("Int", x, "Int", y, "Int", x+size, "Int", y+size, glyph)
+    checked := SendMessage(0xF0, 0, 0, ctrl.Hwnd) ; BM_GETCHECK, incl. indeterminate
+    fill := disabled ? p["disabledBg"] : (checked ? p["primary"] : p["input"])
+    border := disabled ? p["border"] : ((state & 0x41) || checked ? p["accent"] : p["border"])
+    DllCall("FillRect", "ptr", hdc, "ptr", glyph, "ptr", UIThemeBrush(fill))
+    DllCall("FrameRect", "ptr", hdc, "ptr", glyph, "ptr", UIThemeBrush(border))
+    if checked {
+        ; Draw the mark with a stock DC pen, not a font-dependent glyph
+        ; or a new GDI handle per paint. Restore the HDC state afterwards.
+        oldPen := DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", DllCall("gdi32\GetStockObject", "int", 19, "ptr"), "ptr")
+        oldColor := DllCall("gdi32\SetDCPenColor", "ptr", hdc, "uint", UIThemeRgb(disabled ? p["disabled"] : p["white"]), "uint")
+        try {
+            if checked = 2 {
+                DllCall("gdi32\MoveToEx", "ptr", hdc, "int", x+Round(size*.25), "int", y+Floor(size/2), "ptr", 0)
+                DllCall("gdi32\LineTo", "ptr", hdc, "int", x+Round(size*.75), "int", y+Floor(size/2))
+            } else {
+                Loop 2 {
+                    dy := A_Index-1
+                    DllCall("gdi32\MoveToEx", "ptr", hdc, "int", x+Round(size*.22), "int", y+Round(size*.49)+dy, "ptr", 0)
+                    DllCall("gdi32\LineTo", "ptr", hdc, "int", x+Round(size*.43), "int", y+Round(size*.68)+dy)
+                    DllCall("gdi32\LineTo", "ptr", hdc, "int", x+Round(size*.78), "int", y+Round(size*.29)+dy)
+                }
+            }
+        } finally {
+            DllCall("gdi32\SetDCPenColor", "ptr", hdc, "uint", oldColor)
+            if oldPen
+                DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldPen)
+        }
+    }
+    labelRect := UIThemeCopyRect(rc)
+    NumPut("Int",x+size+gap,labelRect,0)
+    ; Label is painted separately, guaranteeing readable text on the dark
+    ; window even when a native checkbox ignores WM_CTLCOLORSTATIC.
+    UIThemeControlText(ctrl, hdc, labelRect, ctrl.Text, disabled ? p["disabled"] : p["text"], 0x10, !disabled && (state & 0x10))
+}
+
+UIThemeControlText(ctrl, hdc, rect, text, color, flags, focused := false) {
+    previousColor := DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", UIThemeRgb(color), "uint")
     previousMode := DllCall("gdi32\SetBkMode", "ptr", hdc, "int", 1)
-    font := SendMessage(0x31, 0, 0, ctrl.Hwnd) ; WM_GETFONT
+    font := SendMessage(0x31, 0, 0, ctrl.Hwnd)
     oldFont := font ? DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", font, "ptr") : 0
     try {
-        padded := Buffer(16, 0)
-        Loop 4
-            NumPut("Int", NumGet(rc, (A_Index-1)*4, "Int"), padded, (A_Index-1)*4)
-        DllCall("InflateRect", "ptr", padded, "int", -4, "int", -2)
-        flags := 0x1 | 0x4 | 0x20 | 0x8000 ; center, vcenter, single line, end ellipsis
         if SendMessage(0x129, 0, 0, ctrl.Hwnd) & 2 ; UISF_HIDEACCEL
             flags |= 0x100000
-        DllCall("DrawTextW", "ptr", hdc, "wstr", ctrl.Text, "int", -1, "ptr", padded, "uint", flags)
-        if !disabled && (state & 0x10) {
-            DllCall("InflateRect", "ptr", padded, "int", 1, "int", -1)
-            DllCall("DrawFocusRect", "ptr", hdc, "ptr", padded)
+        if flags & 0x10 { ; DT_WORDBREAK: retain full disclosure, not ellipsis.
+            extent := UIThemeCopyRect(rect.Ptr)
+            DllCall("DrawTextW", "ptr", hdc, "wstr", text, "int", -1, "ptr", extent, "uint", flags | 0x400)
+            height := NumGet(extent,12,"Int")-NumGet(extent,4,"Int")
+            available := NumGet(rect,12,"Int")-NumGet(rect,4,"Int")
+            if height < available
+                NumPut("Int",NumGet(rect,4,"Int")+Floor((available-height)/2),rect,4)
         }
+        DllCall("DrawTextW", "ptr", hdc, "wstr", text, "int", -1, "ptr", rect, "uint", flags)
+        if focused
+            DllCall("DrawFocusRect", "ptr", hdc, "ptr", rect)
     } finally {
         if oldFont
             DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldFont)
         DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", previousColor)
         DllCall("gdi32\SetBkMode", "ptr", hdc, "int", previousMode)
     }
-    return 4 ; CDRF_SKIPDEFAULT
 }
 
 UIThemeRichColors(ctrl, spans) {
