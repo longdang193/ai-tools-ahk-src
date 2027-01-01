@@ -70,6 +70,30 @@ try {
     APIAttachImage(body,"gemini",png)
     Check("Gemini inline type",body["contents"][1]["parts"][2]["inline_data"]["mime_type"],"image/png")
     Check("Gemini exact payload",body["contents"][1]["parts"][2]["inline_data"]["data"],png["data"])
+    ; The production image transport must receive the 307 without replaying
+    ; a POST or credential on the distinctly bound loopback destination.
+    redirectBody := GetBody("mode_mock","vocabulary_capture",VocabImagePrompt("German","English","",false),"","")
+    APIAttachImage(redirectBody,"openai",png)
+    redirectReq := APICreateTransport(endpoint "/redirect-image",true)
+    redirectReq.SetTimeouts(1000,1000,1000,5000)
+    redirectReq.SetRequestHeader("Content-Type","application/json")
+    redirectReq.SetRequestHeader("Authorization","Bearer redirect-fixture-key")
+    redirectReq.Send(VocabJson(redirectBody))
+    start := A_TickCount
+    while !APIRequestReady(redirectReq,true) {
+        if A_TickCount-start > 10000
+            throw Error("Image redirect fixture timed out.")
+        Sleep(25)
+    }
+    Check("image transport rejects redirect",redirectReq.status,307)
+    Check("configured endpoint received the image",Stats()["redirectSource"],1)
+    Check("different endpoint received no redirect",Stats()["redirectTarget"],0)
+    redirectReq := ""
+    pan := VocabImageInspectRect(1080,1920,520,360,1000,1000)
+    Check("inspect full resolution width",pan[3],520)
+    Check("inspect full resolution height",pan[4],360)
+    Check("horizontal pan reaches last pixel",pan[1]+pan[3],1080)
+    Check("vertical pan reaches last pixel",pan[2]+pan[4],1920)
     rect := VocabImageCropRect(120,80,600,400,[600,400],[300,0])
     Check("reverse crop x",rect[1],60)
     Check("reverse crop height",rect[4],80)
@@ -174,6 +198,42 @@ try {
     Check("edited transcription preserved",w["source"].Value,"Das ist eine korrigierte Transkription.")
     Check("stale image rows discarded after edit",w["rows"].Length,0)
     Check("source edit did not silently call provider",Stats()["text"],1)
+    ; Exercise the actual review's large-crop inspect action without another
+    ; network call while panning or returning to the review.
+    large := VocabImageBitmap.Blank(1080,1920)
+    VocabImageOpen(), data:=_vocabImageDialog,VocabImageSetBitmap(data,large),VocabImageGenerate(data),WaitReview()
+    Check("large selected crop preserves transmitted width",Stats()["width"],1080)
+    Check("large selected crop preserves transmitted height",Stats()["height"],1920)
+    review := _vocabModal
+    imagesBefore := Stats()["images"]
+    ClickButton(review,"Inspect full crop...")
+    start := A_TickCount
+    while _vocabModal = review {
+        if A_TickCount-start > 2000
+            throw Error("Full crop inspect dialog did not open.")
+        Sleep(20)
+    }
+    inspect := _vocabModal
+    Check("full crop inspect title",WinGetTitle("ahk_id " inspect.Hwnd),"Vocabulary Capture - Inspect crop")
+    for control in inspect {
+        if control.Type="Picture" {
+            handle := SendMessage(0x173,0,0,control.Hwnd)
+            dims := Buffer(A_PtrSize=8?32:24,0)
+            Check("read native inspect bitmap",!!DllCall("GetObjectW","ptr",handle,"int",dims.Size,"ptr",dims),true)
+            Check("inspect image taller than thumbnail",Abs(NumGet(dims,8,"int"))>120,true)
+            break
+        }
+    }
+    ClickButton(inspect,"Back to review")
+    start := A_TickCount
+    while _vocabModal != review {
+        if A_TickCount-start > 2000
+            throw Error("Did not return to image review.")
+        Sleep(20)
+    }
+    Check("local inspect does not submit another image",Stats()["images"],imagesBefore)
+    ClickButton(review,"Cancel"),WaitClosed()
+    large := ""
     VocabShow(Map("sentence","Ask mode"),true,false,false)
     Check("no image capture in Ask mode",w["imageButton"].Visible,false)
     malformed:=Map("original_source",original,"entries",[Map("expression","Freund","meaning","friend","example",original,"translation","Friend")],"corrected_sentence","Das war nur 2 ihrer speziellen Freunde.","corrected_entries",[])
@@ -194,6 +254,11 @@ try {
     Check("DeepSeek Flash model",deep["model"],"deepseek-flash")
     Check("DeepSeek image content",deep["messages"][1]["content"][2]["type"],"image_url")
     Check("DeepSeek thinking unchanged",deep["reasoning_effort"],"none")
+    for alias in ["deepseek-v4-flash","deepseek-v4-flash-vision-exp"] {
+        IniWrite(alias,SETTINGS_FILE,"vocabulary_capture","model")
+        ReloadSettingsCache()
+        Check("documented DeepSeek vision alias retained",VocabImageRoute()["model"],alias)
+    }
     IniWrite("deepseek-v4-pro",SETTINGS_FILE,"vocabulary_capture","model")
     ReloadSettingsCache()
     rejected:=false

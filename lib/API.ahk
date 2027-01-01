@@ -350,6 +350,21 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
     BeginRequestAttempt(context)
 }
 
+; WinHTTP exposes an explicit redirect policy. Restrict this transport to image
+; requests so existing text request behavior remains unchanged.
+APICreateTransport(endpoint, imageRequest := false) {
+    req := ComObject(imageRequest ? "WinHttp.WinHttpRequest.5.1" : "Msxml2.ServerXMLHTTP")
+    req.open("POST", endpoint, true)
+    if imageRequest
+        req.Option[6] := false ; WinHttpRequestOption_EnableRedirects
+    return req
+}
+
+APIRequestReady(req, imageRequest := false) {
+    ; A zero-second async wait polls WinHTTP without blocking the GUI thread.
+    return imageRequest ? !!req.WaitForResponse(0) : req.readyState = 4
+}
+
 BeginRequestAttempt(context) {
     global _activeRequestContext, HTTP_RESOLVE_TIMEOUT
     if (context["terminal"] || _activeRequestContext != context)
@@ -362,8 +377,7 @@ BeginRequestAttempt(context) {
     context["attempt"] += 1
     context["sendStarted"] := false
     try {
-        req := ComObject("Msxml2.ServerXMLHTTP")
-        req.open("POST", context["endpoint"], true)
+        req := APICreateTransport(context["endpoint"], context.Get("imageRequest", false))
         req.SetRequestHeader("Content-Type", "application/json")
         authHeaders := GetProviderAuthHeaders(context["provider"], context["apiKey"])
         for headerName, headerValue in authHeaders
@@ -400,7 +414,7 @@ PollAPIRequest(context) {
 
     try {
         req := context["request"]
-        if (req.readyState != 4)
+        if !APIRequestReady(req, context.Get("imageRequest", false))
             return
         status := req.status
         data := req.responseText
@@ -417,7 +431,9 @@ PollAPIRequest(context) {
         } else {
             errorMessage := "API request failed with HTTP status " status "."
             if context.Get("imageRequest",false) {
-                if status=400 || status=415 || status=422
+                if status >= 300 && status < 400
+                    errorMessage .= " Image redirects are blocked. Configure the final provider endpoint and retry explicitly."
+                else if status=400 || status=415 || status=422
                     errorMessage .= " Verify the configured model accepts image input; no text-only fallback was sent."
                 else if status=413
                     errorMessage .= " Crop a smaller image region."

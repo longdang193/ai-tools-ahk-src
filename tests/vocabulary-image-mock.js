@@ -1,7 +1,12 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
-const stats = { images: 0, text: 0, width: 0, height: 0, firstPixel: '', adds: 0, model: '', auth: '', lastSource: '' };
+const stats = { images: 0, text: 0, width: 0, height: 0, firstPixel: '', adds: 0, model: '', auth: '', lastSource: '', redirectSource: 0, redirectTarget: 0 };
+const redirectTarget=http.createServer((req,res)=>{
+  stats.redirectTarget++;
+  req.resume();
+  req.on('end',()=>{res.writeHead(200);res.end('Unexpected redirected request');});
+});
 function pngInfo(bytes) {
   if (bytes.subarray(0,8).toString('hex') !== '89504e470d0a1a0a') throw Error('Expected PNG');
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20), bpp = bytes[25] === 6 ? 4 : bytes[25] === 2 ? 3 : 0;
@@ -16,7 +21,13 @@ const server=http.createServer((req,res)=>{
     let answer;
     try {
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if(req.url.startsWith('/v1/chat/completions')) {
+      if(req.url === '/redirect-image') {
+        if(!Array.isArray(body.messages.at(-1).content) || req.headers.authorization!=='Bearer redirect-fixture-key') throw Error('Expected image POST');
+        stats.redirectSource++;
+        res.writeHead(307,{'Location':'http://127.0.0.1:'+redirectTarget.address().port+'/capture'});
+        res.end();
+        return;
+      } else if(req.url.startsWith('/v1/chat/completions')) {
         const input=body.messages.at(-1).content;
         stats.model=body.model; stats.auth=req.headers.authorization;
         let source, corrected, reply;
@@ -54,4 +65,4 @@ const server=http.createServer((req,res)=>{
     }catch(e){ console.error(e.message);res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message})); }
   });
 });
-server.listen(0,'127.0.0.1',()=>fs.writeFileSync(process.argv[2],String(server.address().port)));
+redirectTarget.listen(0,'127.0.0.1',()=>server.listen(0,'127.0.0.1',()=>fs.writeFileSync(process.argv[2],String(server.address().port))));
