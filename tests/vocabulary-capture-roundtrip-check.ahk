@@ -592,8 +592,8 @@ try {
     queue := VocabLoadState()["queue"]
     Check("exact colon example persisted", queue[queue.Length-1]["entry"]["example"], "Beim Haustausch lernt man ein Land ganz anders kennen.")
     Check("second colon example persisted", queue[queue.Length]["entry"]["example"], "Man lebt eher wie die Menschen vor Ort.")
-    w["gui"].Destroy()
     CheckStudyExportRouting(w,endpoint)
+    w["gui"].Destroy()
     FileAppend("PASS " checks " loopback vocabulary workflow checks`n", "*")
 } catch as e {
     FileAppend("FAIL: " e.Message "`n" e.Stack "`n", "**")
