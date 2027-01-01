@@ -1,4 +1,5 @@
 ﻿; Vocabulary.ahk - reusable native AHK window.
+#Include %A_LineFile%\..\VocabularyImage.ahk
 global _vocabMenuHandler := VocabFromMenu
 global _vocabAskMenuHandler := VocabAskFromMenu
 global _vocabWindow := ""
@@ -155,6 +156,8 @@ VocabOpenCapture(source, ask, newCapture, activate) {
     w["sourceLabel"].Text := ask ? "Question or situation" : "Original text"
     w["request"].Visible := !ask
     w["enrich"].Visible := !ask
+    w["imageButton"].Visible := !ask
+    w["selectedButton"].Visible := !ask
     w["source"].Value := source.Get("sentence", w["drafts"].Get(ask ? "ask" : "mine", ""))
     w["resultSource"] := ""
     w["resultEffective"] := ""
@@ -263,6 +266,8 @@ VocabBuildWindow() {
     settings := g.AddButton("x506 y16 w88 h32", "Settings")
     exports := g.AddButton("x600 y16 w92 h32", "Export list")
     sourceLabel := g.AddText("x18 y76 w490", "Original text")
+    imageButton := g.AddButton("x180 y71 w120 h24", "Capture image...")
+    selectedButton := g.AddButton("x306 y71 w126 h24", "Use selected text")
     correctedButton := g.AddButton("x532 y71 w160 h24 Hidden", "View corrected text")
     source := g.AddEdit("x18 y98 w674 h95 WantTab Wrap", "")
     generate := g.AddButton("x18 y202 w132 h33 Default", "Generate")
@@ -295,11 +300,13 @@ VocabBuildWindow() {
         "cellEditor", cellEditor, "cellEdit", "", "rowEdits", Map(),
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
-        "ask", false, "resultSource", "", "resultEffective", "", "captureRevision", 0, "preparedSource", "", "correctionNext", "", "correctedButton", correctedButton, "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
+        "ask", false, "resultSource", "", "resultEffective", "", "captureRevision", 0, "preparedSource", "", "correctionNext", "", "correctedButton", correctedButton, "imageButton", imageButton, "selectedButton", selectedButton, "drafts", Map(), "heading", heading, "modeButton", modeButton, "sourceLabel", sourceLabel, "settingsButton", settings, "exportButton", exports,
         "layout", Map("width", 710, "height", 730, "weights", [0.45, 0.20, 0.35], "positions", Map(), "columnWidth", 0, "shown", false, "drag", ""))
     modeButton.OnEvent("Click", VocabSwitchMode)
     source.OnEvent("Change", (*) => VocabInvalidateSource())
     correctedButton.OnEvent("Click", VocabViewCorrected)
+    imageButton.OnEvent("Click", VocabImageOpen)
+    selectedButton.OnEvent("Click", (*) => VocabUseEditSelection(source,request))
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
@@ -397,7 +404,9 @@ VocabApplyLayout(w, width, height, panes := unset) {
     VocabMove(w, "modeButton", modeX, 16, 158, 32)
     VocabMove(w, "settingsButton", settingsX, 16, 88, 32)
     VocabMove(w, "exportButton", exportX, 16, 92, 32)
-    VocabMove(w, "sourceLabel", margin, 76, contentW - 168, 20)
+    VocabMove(w, "sourceLabel", margin, 76, 146, 20)
+    VocabMove(w, "imageButton", margin + 146, 70, 116, 25)
+    VocabMove(w, "selectedButton", margin + 268, 70, 128, 25)
     VocabMove(w, "correctedButton", width - margin - 160, 70, 160, 25)
     VocabMove(w, "source", margin, 98, contentW, 80)
     VocabMove(w, "generate", margin, 187, 132, 33)
@@ -1210,7 +1219,7 @@ VocabNewExampleResult(w, original, source, ask, previous, lexical, text, truncat
     }
 }
 
-VocabStartRequest(w, mode, prompt, source, status, callback) {
+VocabStartRequest(w, mode, prompt, source, status, callback, imagePayload := unset) {
     global _running, _activeRequestContext, _requestMetrics, _activeWin
     _running := true
     _activeWin := w["gui"].Hwnd
@@ -1221,7 +1230,7 @@ VocabStartRequest(w, mode, prompt, source, status, callback) {
     try {
         VocabShowDetails()
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),
-            callback, VocabRequestCancelled.Bind(w))
+            callback, VocabRequestCancelled.Bind(w), imagePayload?)
     } catch as e {
         w["status"].Text := "Unable to generate: " e.Message
         w["pending"] := false
