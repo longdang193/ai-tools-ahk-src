@@ -148,6 +148,7 @@ try {
     ; just because the provider selected the exact supporting caption.
     for pair in [
         ["de","Es sind minus fünf Grad.","Es sind fünf Grad."],
+        ["de","Es sind fu" Chr(0x308) "nf Grad.","Es sind zwo" Chr(0x308) "lf Grad."],
         ["de","Es sind " Chr(0x2212) " fünf Grad.","Es sind fünf Grad."],
         ["de",Chr(0x20AC) " fünf.","$ fünf."],
         ["de","Es sind plus fünf Grad.","Es sind minus fünf Grad."],
@@ -190,6 +191,7 @@ try {
     }
     for pair in [
         ["de","Fünf Kilogramm.","fünf Kilogramm."],
+        ["de","Fu" Chr(0x308) "nf Kilogramm.","Fünf Kilogramm."],
         ["de","Das ist so 1 Situation.","Das ist so eine Situation."],
         ["de","Fünf Flaschen sind bereit. Rob Holl schaut.","Fünf Flaschen sind bereit. Rob Hall schaut."],
         ["en","Five bottles are ready. Rob Holl looks.","Five bottles are ready. Rob Hall looks."]

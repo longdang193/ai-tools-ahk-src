@@ -175,6 +175,20 @@ VocabSmartMergeSpokenDetails(canonical,language) {
     rules := VocabSmartMergeSpokenPatterns(language)
     if !IsObject(rules)
         return ""
+    ; German umlauts may arrive as a base letter plus combining diaeresis.
+    ; NFC preserves case and recognized spelling without altering evidence
+    ; returned to the browser. Windows provides this bounded normalization.
+    if RegExMatch(canonical,"\p{M}") {
+        try {
+            needed := DllCall("Normaliz\NormalizeString","int",1,"wstr",canonical,"int",StrLen(canonical),"ptr",0,"int",0,"int")
+            if needed>0 && needed<=StrLen(canonical)*3 {
+                buf := Buffer(needed*2)
+                written := DllCall("Normaliz\NormalizeString","int",1,"wstr",canonical,"int",StrLen(canonical),"ptr",buf,"int",needed,"int")
+                if written>0
+                    canonical := StrGet(buf,written,"UTF-16")
+            }
+        }
+    }
     facts := [], pos := 1
     ; Preserve original unit-symbol case (mW vs MW) and exact adjacent
     ; unit/context words. Lowercase ordinary number/sign/unit names only.
