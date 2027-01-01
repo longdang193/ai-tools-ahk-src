@@ -189,6 +189,7 @@ const server = http.createServer((req, res) => {
           stats.adds++;
           stats.words.push(note.fields.Word);
           stats.fields = note.fields;
+          stats.tags = note.tags;
           value = 123455 + stats.adds;
         } else if (action === "testSetFail") {
           stats.failWord = params.word; value = true;

@@ -24,29 +24,39 @@ VocabShowMapping(data,mapping) {
 
 VocabSaveMappingDraft(data) {
     if !data["loaded"]
-        return
+        return true
     deck := data["deck"].Text, model := data["model"].Text
-    if deck="" && model=""
-        return ; an unavailable old catalog entry is never silently erased
+    previous := VocabStudyDestinationDraft(data["studyDraft"],data["mappingTarget"])
+    if deck="" && model="" && previous["deck"]="" && previous["model"]=""
+        return true
     fields := []
     for _, control in data["fields"]
         fields.Push(control.Text)
-    mapping := VocabValidateMapping(Map("deck",deck,"model",model,"fields",fields))
-    data["studyDraft"]["destinations"][data["mappingTarget"]] := mapping
+    try {
+        mapping := VocabValidateMapping(Map("deck",deck,"model",model,"fields",fields))
+        data["studyDraft"]["destinations"][data["mappingTarget"]] := mapping
+        if data["mappingWarnings"].Has(data["mappingTarget"])
+            data["mappingWarnings"].Delete(data["mappingTarget"])
+        return true
+    } catch {
+        ; Stale catalogs or incomplete edits cannot prevent saving independent
+        ; language/profile settings. Preserve the last saved mapping until a
+        ; complete replacement is chosen; export still validates it.
+        data["mappingWarnings"][data["mappingTarget"]] := true
+        data["notice"].Text := "Incomplete or unavailable mapping kept unchanged. Configure it later."
+        return false
+    }
 }
 
 VocabSwitchMappingLanguage(data) {
     target := data["mappingLanguage"].Text, current := data["mappingTarget"]
     if target="" || target=current
         return
-    try {
-        VocabSaveMappingDraft(data)
-        data["mappingTarget"] := target
-        VocabShowMapping(data,VocabStudyDestinationDraft(data["studyDraft"],target))
-    } catch as e {
-        VocabChoose(data["mappingLanguage"],VocabMapKeys(data["studyDraft"]["pairs"]),current)
-        data["notice"].Text := e.Message
-    }
+    valid := VocabSaveMappingDraft(data)
+    data["mappingTarget"] := target
+    VocabShowMapping(data,VocabStudyDestinationDraft(data["studyDraft"],target))
+    if !valid
+        data["notice"].Text := "Previous mapping kept unchanged. Configure " target " independently."
 }
 
 VocabRefreshStudyDestinations(data) {
@@ -75,11 +85,7 @@ VocabCloseSettingsChild(parent,g) {
 }
 
 VocabLanguageSettings(parent) {
-    try VocabSaveMappingDraft(parent)
-    catch as e {
-        parent["notice"].Text := e.Message
-        return
-    }
+    VocabSaveMappingDraft(parent)
     draft := parent["studyDraft"].Clone(), draft["pairs"] := draft["pairs"].Clone()
     g := Gui("+Owner" parent["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Language pairs")
     g.SetFont("s10","Segoe UI")

@@ -615,6 +615,27 @@ VocabFindQueueRow(state, entry, dest) {
     return ""
 }
 
+; An explicit Add action may update an identical unsent draft's profile
+; tags. Never mutate the prior queue row in place: the caller persists the
+; replacement with all other selected notes, or rolls the whole draft back.
+VocabRetagPending(state,row,dest) {
+    if row["status"]!="pending"
+        return row
+    if StrCompare(VocabJson(row["destination"].Get("tags",["vocab-mining"])),VocabJson(dest.Get("tags",["vocab-mining"])),true)=0
+        return row
+    replacement := row.Clone()
+    replacement["destination"] := dest
+    for i, existing in state["queue"]
+        if existing=row {
+            state["queue"][i] := replacement
+            return replacement
+        }
+    throw Error("The pending export changed. Retry Add selected.")
+}
+
+class VocabLanguageConflictError extends Error {
+}
+
 VocabValidateLanguageConflict(state,entry,dest) {
     if !dest.Has("language")
         return
@@ -624,7 +645,7 @@ VocabValidateLanguageConflict(state,entry,dest) {
         if StrCompare(previous["model"],dest["model"],true)=0
             && StrCompare(previous.Get("language",legacy),dest["language"],true)!=0
             && StrCompare(row["entry"]["expression"],entry["expression"],false)=0
-            throw Error("Select different Anki note types for these learning languages; this expression already exists in another language.")
+            throw VocabLanguageConflictError("Choose different Anki note types; " entry["expression"] " already exists in another language.")
     }
 }
 

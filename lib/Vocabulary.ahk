@@ -861,7 +861,7 @@ VocabRetargetPending(state, current, next, saver, language := "") {
             if IsObject(replacement)
                 updated.RemoveAt(index)
             else
-                updated[index] := Map("entry", next, "destination", dest, "status", "pending")
+                updated[index] := Map("entry", next, "destination", old["destination"], "status", "pending")
             break
         }
     state["queue"] := updated
@@ -1610,24 +1610,35 @@ VocabAddSelectedWith(caller) {
         return
     _vocabBusy := true
     VocabShowDetails()
-    added := 0, skipped := 0, rejected := 0, uncertain := 0, pending := 0
-    batch := [], details := ""
+    added := 0, skipped := 0, rejected := 0, uncertain := 0, pending := 0, conflicts := 0
+    batch := [], details := "", conflictDetail := ""
     try {
         state := VocabEnsureState(), dest := VocabDestination(state,w.Get("resultLanguage",""))
         ; Snapshot exactly the highlighted entries from the reviewed source.
         if !VocabRowsCurrent(w)
             throw Error(w["ask"] ? "Question changed. Generate expressions again." : "Source changed. Generate vocabulary again.")
-        originalQueue := state["queue"].Clone()
+        originalQueue := state["queue"].Clone(), queueChanged := false
         try {
             for _, index in selected {
                 entry := VocabEffectiveEntry(w, index)
-                VocabValidateLanguageConflict(state,entry,dest)
+                try VocabValidateLanguageConflict(state,entry,dest)
+                catch VocabLanguageConflictError as e {
+                    conflicts++
+                    conflictDetail := e.Message
+                    continue
+                }
                 row := VocabFindQueueRow(state, entry, dest)
                 if !IsObject(row) {
                     if state["queue"].Length >= 500
                         throw Error("Export list is full. Clear completed entries.")
                     row := Map("entry", entry, "destination", dest, "status", "pending")
                     state["queue"].Push(row)
+                    queueChanged := true
+                } else if row["status"]="pending" {
+                    replacement := VocabRetagPending(state,row,dest)
+                    if replacement!=row
+                        queueChanged := true
+                    row := replacement
                 }
                 if row["status"] = "added"
                     skipped++
@@ -1636,8 +1647,8 @@ VocabAddSelectedWith(caller) {
                 else
                     batch.Push(row)
             }
-            ; Persist every new pending row once before the first Anki mutation.
-            if originalQueue.Length != state["queue"].Length
+            ; Persist every new/retagged pending row once before the first Anki mutation.
+            if queueChanged
                 VocabSaveState(state)
         } catch as e {
             state["queue"] := originalQueue
@@ -1668,11 +1679,14 @@ VocabAddSelectedWith(caller) {
         w["status"].Text := (added ? Chr(0x2713) " " : "") added " added"
             . (skipped ? ", " skipped " already added" : "")
             . (rejected ? ", " rejected " rejected" : "")
+            . (conflicts ? ", " conflicts " language conflict" (conflicts=1?"":"s") : "")
             . (uncertain ? ", " uncertain " uncertain" : "")
             . (pending ? ", " pending " pending" : "")
             . ((rejected || uncertain || pending) ? " - see Export list" : " to Anki.")
         if details != "" && (pending || uncertain)
             w["status"].Text .= ": " SubStr(details, 1, 120)
+        if conflicts
+            w["status"].Text .= " " SubStr(conflictDetail,1,160)
     } catch as e {
         w["status"].Text := "Not confirmed added: " e.Message
         MsgBox(e.Message, "Vocabulary Capture")
@@ -1734,7 +1748,7 @@ VocabSettings(*) {
     refresh := g.AddButton("xm w135", "Refresh from Anki")
     save := g.AddButton("x+8 w120 Default", "Save")
     close := g.AddButton("x+8 w100", "Cancel")
-    data := Map("gui", g, "studyDraft",study,"mappingLanguage",mappingLanguage,"studySummary",studySummary,"mappingTarget",VocabStudyFixed(study),"autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "appearance", appearance, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
+    data := Map("gui", g, "studyDraft",study,"mappingLanguage",mappingLanguage,"studySummary",studySummary,"mappingTarget",VocabStudyFixed(study),"mappingWarnings",Map(),"autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "appearance", appearance, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
     VocabSettingsSummary(data)
     VocabChoose(mappingLanguage,VocabMapKeys(study["pairs"]),data["mappingTarget"])
     languages.OnEvent("Click", (*) => VocabLanguageSettings(data))
@@ -1856,6 +1870,8 @@ VocabSaveSettings(data, state) {
             VocabRenderRows()
         }
         VocabCloseModal(data["gui"])
+        if data.Has("mappingWarnings") && data["mappingWarnings"].Count
+            _vocabWindow["status"].Text := "Settings saved. Incomplete or unavailable Anki mappings kept unchanged."
     } catch as e
         data["notice"].Text := e.Message
 }

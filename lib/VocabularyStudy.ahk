@@ -227,7 +227,7 @@ VocabDetectLanguage(raw) {
 VocabDetectLanguageChecked(raw) {
     if raw="" || StrLen(raw)>4000
         return ""
-    text := StrLower(VocabNfc(raw))
+    original := VocabNfc(raw), text := StrLower(original)
     letters := RegExReplace(text,"[^\p{L}]")
     latin := StrLen(RegExReplace(letters,"[^\p{Latin}]"))
     kana := StrLen(RegExReplace(letters,"[^\p{Hiragana}\p{Katakana}]"))
@@ -256,6 +256,11 @@ VocabDetectLanguageChecked(raw) {
     result := VocabModelClassify(profiles,normalized,8)
     if !names.Has(result)
         return ""
+    ; Check independently confident sentences before halves and word windows.
+    ; Sentence boundaries preserve short foreign suffixes whose evidence is
+    ; diluted when a word window straddles the language switch.
+    if VocabConflictingSentence(profiles,original,result)
+        return ""
     words := StrSplit(normalized," ")
     if words.Length>=4 {
         half := Floor(words.Length/2)
@@ -277,4 +282,26 @@ VocabDetectLanguageChecked(raw) {
         }
     }
     return names[result]
+}
+
+VocabConflictingSentence(profiles,source,wholeLanguage) {
+    ; Subtitle text can omit the space after a terminator. Insert a boundary
+    ; separator for detection only, leaving the reviewed source untouched.
+    source := RegExReplace(source,"(*UCP)(?<=\p{L}[.!?…])(?=\p{Lu}\p{Ll})"," ")
+    pos := 1, start := 1, length := StrLen(source)
+    boundary := VocabNextSentenceBoundary(source,&pos,true)
+    if !boundary || boundary>=length
+        return false ; no internal sentence/clause boundary
+    loop {
+        end := boundary ? boundary : length
+        sentence := Trim(RegExReplace(StrLower(SubStr(source,start,end-start+1)),"[^\p{L}\p{M}]+"," "))
+        language := VocabModelClassify(profiles,sentence,8)
+        if language!="" && language!=wholeLanguage
+            return true
+        if !boundary || boundary>=length
+            break
+        start := boundary+1
+        boundary := VocabNextSentenceBoundary(source,&pos,true)
+    }
+    return false
 }
