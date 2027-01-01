@@ -372,14 +372,18 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
         # German/English spoken-fact signature. Include a contextual lexical
         # choice outside facts and verify it remains accepted, not blocked.
         for language,pairs in [
-            ('de',[('Es sind minus fünf Grad.','Es sind fünf Grad.',False),
+            ('de',[('Das ist unmo\u0308glich.','Das ist möglich.',False),
+                   ('Es sind minus fünf Grad.','Es sind fünf Grad.',False),
                    ('Wir haben zwei Flaschen.','Wir haben drei Flaschen.',False),
                    ('Es sind fünfundzwanzig Grad.','Es sind fünfunddreißig Grad.',False),
                    ('Es sind fünf Kilogramm.','Es sind fünf Gramm.',False),
                    ('Das ist das erste Lager.','Das ist das zweite Lager.',False),
                    ('Das ist keineswegs richtig.','Das ist richtig.',False),
                    ('Fünf Flaschen sind bereit. Rob Holl schaut.','Fünf Flaschen sind bereit. Rob Hall schaut.',True)]),
-            ('en',[('We have five bottles.','We have four bottles.',False),
+            ('en',[("I'm ready.","I am ready.",True),
+                   ("I’m ready.","I am ready.",True),
+                   ('We have five m.','We have five cm.',False),
+                   ('We have five bottles.','We have four bottles.',False),
                    ('It is negative five degrees.','It is five degrees.',False),
                    ('We cannot go.','We can go.',False),
                    ('Five bottles are ready. Rob Holl looks.','Five bottles are ready. Rob Hall looks.',True)])]:

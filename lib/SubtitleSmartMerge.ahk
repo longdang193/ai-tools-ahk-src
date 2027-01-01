@@ -81,7 +81,7 @@ VocabSmartMergeFingerprint(mode,provider,endpoint,template) {
     ; Random session-local opaque token: even an endpoint containing an API
     ; query credential is never exposed or hashed into an externally visible
     ; digest. Reload generation invalidates receipts, including changed keys.
-    next := VocabJson(["smart-merge-prompt-v4",GetConfigGeneration(),mode,provider,endpoint,template])
+    next := VocabJson(["smart-merge-prompt-v5",GetConfigGeneration(),mode,provider,endpoint,template])
     if fingerprint="" || StrCompare(identity,next,true)!=0 {
         bytes := Buffer(16)
         if DllCall("bcrypt\BCryptGenRandom","ptr",0,"ptr",bytes,"uint",bytes.Size,"uint",2,"uint")
@@ -114,6 +114,26 @@ VocabSmartMergeCurrent(fingerprint) {
 
 VocabSmartMergeFallback(item) => VocabSmartMergeHasText(item["primary"]) ? item["primary"] : item["support"]
 
+VocabSmartMergeNormalizeFactText(text) {
+    ; Normalize only the comparison view, never the source text returned
+    ; to the browser. All facts (digits, signs, units, spoken tokens and
+    ; negation) must see the same NFC representation. Invalid Unicode or
+    ; Windows normalization failure must cause review, not a raw fallback.
+    if RegExMatch(text,"[^\x00-\x7F]") {
+        needed := DllCall("Normaliz\NormalizeString","int",1,"wstr",text,"int",StrLen(text),"ptr",0,"int",0,"int")
+        if needed<=0 || needed>StrLen(text)*3
+            throw ValueError("Unable to normalize subtitle fact signature")
+        buf := Buffer(needed*2)
+        written := DllCall("Normaliz\NormalizeString","int",1,"wstr",text,"int",StrLen(text),"ptr",buf,"int",needed,"int")
+        if written<=0 || written>needed
+            throw ValueError("Unable to normalize subtitle fact signature")
+        text := StrGet(buf,written,"UTF-16")
+    }
+    ; Typographic apostrophes represent the same contraction. This is a
+    ; comparison-only equivalence, not a source rewrite.
+    return RegExReplace(text,"[\x{2018}\x{2019}\x{02BC}\x{FF07}]","'")
+}
+
 VocabSmartMergeUnitContext(suffix) {
     unitPattern := "^\h*((?:[%\x{2030}\x{2031}\x{00B0}\p{Sc}]+\h*(?:[\p{L}\p{M}]+)?|[\p{L}\p{M}]+(?:[/\x{00B7}^][\p{L}\p{M}\p{N}]+)*)(?:\h+[\p{L}\p{M}]+)?)"
     unit := RegExMatch(suffix,unitPattern,&u) ? RegExReplace(u[1],"\h+"," ") : ""
@@ -122,7 +142,7 @@ VocabSmartMergeUnitContext(suffix) {
     return RegExReplace(unit,"([%\x{2030}\x{2031}\x{00B0}\p{Sc}]) +","$1")
 }
 
-VocabSmartMergeNumericDetails(canonical) {
+VocabSmartMergeNumericDetails(canonical,language) {
     ; A digit-only signature cannot distinguish -5 from 5, or 5 kg from
     ; 5 g. Keep explicit signs (Unicode typographic equivalents included),
     ; numeric punctuation and immediate unit/context words. The context
@@ -141,7 +161,7 @@ VocabSmartMergeNumericDetails(canonical) {
             sign := StrLower(spoken[1]) ":" sign
         currency := m["currency"]
         unit := VocabSmartMergeUnitContext(suffix)
-        facts.Push(VocabJson([sign,m["number"],currency,unit]))
+        facts.Push(VocabJson([sign,m["number"],currency,VocabSmartMergeLeadingUnit(prefix,language),unit]))
         pos := found + m.Len
     }
     return JoinArray(facts,Chr(31))
@@ -171,52 +191,57 @@ VocabSmartMergeSpokenPatterns(language) {
     return patterns.Get(language,"")
 }
 
+VocabSmartMergeRecognizedUnitPattern(language) {
+    rules := VocabSmartMergeSpokenPatterns(language)
+    if !IsObject(rules)
+        return ""
+    static symbols := "kg|g|mg|µg|ug|km|cm|mm|µm|m|kmh|mph|ml|l|cl|dl|s|min|h|kW|mW|MW|W|kWh|Hz|kHz|MHz"
+    return "(?:" rules[2] "|" symbols ")"
+}
+
+VocabSmartMergeLeadingUnit(prefix,language) {
+    unitPattern := VocabSmartMergeRecognizedUnitPattern(language)
+    if unitPattern=""
+        return ""
+    ; A unit before its quantity is also meaningful, including a separated
+    ; sign. Require a whole token and exclude apostrophe fragments like I'm.
+    pattern := "i)(?<![\p{L}\p{M}\p{N}'])(" unitPattern ")\h*(?:(?:minus|plus|negative|positive|negativ|positiv|[-+\x{2212}\x{00B1}])\h*)?$"
+    return RegExMatch(prefix,pattern,&m) ? m[1] : ""
+}
+
 VocabSmartMergeSpokenDetails(canonical,language) {
     rules := VocabSmartMergeSpokenPatterns(language)
     if !IsObject(rules)
         return ""
-    ; German umlauts may arrive as a base letter plus combining diaeresis.
-    ; NFC preserves case and recognized spelling without altering evidence
-    ; returned to the browser. Windows provides this bounded normalization.
-    if RegExMatch(canonical,"\p{M}") {
-        try {
-            needed := DllCall("Normaliz\NormalizeString","int",1,"wstr",canonical,"int",StrLen(canonical),"ptr",0,"int",0,"int")
-            if needed>0 && needed<=StrLen(canonical)*3 {
-                buf := Buffer(needed*2)
-                written := DllCall("Normaliz\NormalizeString","int",1,"wstr",canonical,"int",StrLen(canonical),"ptr",buf,"int",needed,"int")
-                if written>0
-                    canonical := StrGet(buf,written,"UTF-16")
-            }
-        }
-    }
     facts := [], pos := 1
-    ; Preserve original unit-symbol case (mW vs MW) and exact adjacent
-    ; unit/context words. Lowercase ordinary number/sign/unit names only.
+    ; Units are only evidence beside an actual quantity, not independent
+    ; word-like tokens. In particular I'm / I’m is one contraction, not m.
     signs := "minus|plus|negative|positive|negativ|positiv"
-    symbols := "kg|g|mg|µg|ug|km|cm|mm|µm|m|kmh|mph|ml|l|cl|dl|s|min|h|kW|mW|MW|W|kWh|Hz|kHz|MHz"
-    while found := RegExMatch(canonical,"[\p{L}\p{M}]+",&m,pos) {
+    unitPattern := VocabSmartMergeRecognizedUnitPattern(language)
+    while found := RegExMatch(canonical,"[\p{L}\p{M}]+(?:'[\p{L}\p{M}]+)*",&m,pos) {
         word := m[0], lower := StrLower(word), suffix := SubStr(canonical,found+m.Len)
-        if RegExMatch(lower,"i)\A(?:" rules[1] ")\z") {
+        ; ein/eine and a/an are usually articles. Only treat them as a
+        ; quantity when directly followed by a recognized measurement unit.
+        article := language="de" ? RegExMatch(lower,"\Aein(?:e[rmns]?)?\z") : RegExMatch(lower,"\Aa(?:n)?\z")
+        actualUnit := article && RegExMatch(suffix,"i)^\h*(?:[%\x{2030}\x{2031}\x{00B0}\p{Sc}]|" unitPattern "(?![\p{L}\p{M}\p{N}']))")
+        if actualUnit || RegExMatch(lower,"i)\A(?:" rules[1] ")\z") {
             prefix := SubStr(canonical,1,found-1)
             ; A signed/currency-marked spoken quantity may be written as
             ; − fünf or € fünf. Keep that notation too, without case-folding.
             mark := RegExMatch(prefix,"((?:[-+\p{Sc}\x{00B1}\x{2010}-\x{2015}\x{2212}\x{FE62}\x{FE63}\x{FF0B}\x{FF0D}]\h*)+)$",&mMark) ? RegExReplace(mMark[1],"\h+","") : ""
             mark := RegExReplace(mark,"[-\x{2010}-\x{2015}\x{2212}\x{FE63}\x{FF0D}]","-")
             mark := RegExReplace(mark,"[+\x{FE62}\x{FF0B}]","+")
-            facts.Push(VocabJson(["number",lower,mark,VocabSmartMergeUnitContext(suffix)]))
+            facts.Push(VocabJson(["number",lower,mark,VocabSmartMergeLeadingUnit(prefix,language),VocabSmartMergeUnitContext(suffix)]))
         }
         else if RegExMatch(lower,"i)\A(?:" signs ")\z")
             facts.Push(VocabJson(["sign",lower]))
-        else if RegExMatch(word,"i)\A(?:" symbols ")\z")
-            facts.Push(VocabJson(["symbol",word]))
-        else if RegExMatch(lower,"i)\A(?:" rules[2] ")\z")
-            facts.Push(VocabJson(["unit",lower]))
         pos := found + m.Len
     }
     return JoinArray(facts,Chr(31))
 }
 
 VocabSmartMergeFacts(text,language) {
+    text := VocabSmartMergeNormalizeFactText(text)
     target := language="de" ? "German" : language
     canonical := VocabCorrectionNumericIdentity(text,target)
     numbers := VocabCorrectionNumberTokens(canonical,target)
@@ -235,12 +260,21 @@ VocabSmartMergeFacts(text,language) {
         pattern := "i)(?:" negative ")"
     else
         pattern := "i)(?<![\p{L}\p{M}\p{N}])(?:" negative ")(?![\p{L}\p{M}\p{N}])"
-    return [numbers,JoinArray(VocabCorrectionMatches(text,pattern),Chr(31)),VocabSmartMergeNumericDetails(canonical),VocabSmartMergeSpokenDetails(canonical,language)]
+    return [numbers,JoinArray(VocabCorrectionMatches(text,pattern),Chr(31)),VocabSmartMergeNumericDetails(canonical,language),VocabSmartMergeSpokenDetails(canonical,language)]
 }
 
 VocabSmartMergeSameFacts(left,right,language) {
-    a := VocabSmartMergeFacts(left,language), b := VocabSmartMergeFacts(right,language)
-    return StrCompare(a[1],b[1],true)=0 && StrCompare(a[2],b[2],true)=0 && StrCompare(a[3],b[3],true)=0 && StrCompare(a[4],b[4],true)=0
+    try {
+        a := VocabSmartMergeFacts(left,language), b := VocabSmartMergeFacts(right,language)
+        return StrCompare(a[1],b[1],true)=0 && StrCompare(a[2],b[2],true)=0 && StrCompare(a[3],b[3],true)=0 && StrCompare(a[4],b[4],true)=0
+    } catch
+        return false
+}
+
+VocabSmartMergeIntegritySafe(left,right,target) {
+    try return VocabCorrectionIntegrityIssue(VocabSmartMergeNormalizeFactText(left),VocabSmartMergeNormalizeFactText(right),target)=""
+    catch
+        return false
 }
 
 VocabSmartMergeWords(text) {
@@ -286,7 +320,7 @@ VocabSmartMergeCorrectedSafe(item,text,language) {
     if !VocabSmartMergeSameFacts(primary,support,language) || !VocabSmartMergeSameFacts(primary,text,language)
         return false
     target := language="de" ? "German" : language
-    if VocabCorrectionIntegrityIssue(primary,text,target)!=""
+    if !VocabSmartMergeIntegritySafe(primary,text,target)
         return false
     a := VocabSmartMergeWordCounts(primary), b := VocabSmartMergeWordCounts(support), c := VocabSmartMergeWordCounts(text)
     for word,count in c
@@ -297,7 +331,7 @@ VocabSmartMergeCorrectedSafe(item,text,language) {
     ; the safe fallback if either the edit or provenance is questionable.
     for base in [primary,support] {
         if VocabSmartMergeOrderedFrom(base,text) && VocabWithinCorrectionBudget(VocabCorrectionNumericIdentity(base,target),VocabCorrectionNumericIdentity(text,target))
-            && VocabCorrectionIntegrityIssue(base,text,target)=""
+            && VocabSmartMergeIntegritySafe(base,text,target)
             return true
     }
     return false
@@ -354,7 +388,7 @@ VocabSmartMergeParse(data,provider,p) {
             if !VocabSmartMergeHasText(value) || (hasText && StrCompare(row["text"],value,true)!=0)
                 decision := "review", value := fallback
             if decision="support" && VocabSmartMergeHasText(item["primary"])
-                && (!VocabSmartMergeSameFacts(item["primary"],value,p["language"]) || VocabCorrectionIntegrityIssue(item["primary"],value,p["language"]="de" ? "German" : p["language"])!="")
+                && (!VocabSmartMergeSameFacts(item["primary"],value,p["language"]) || !VocabSmartMergeIntegritySafe(item["primary"],value,p["language"]="de" ? "German" : p["language"]))
                 decision := "review", value := fallback
         }
         decisions[row["id"]] := Map("id",row["id"],"decision",decision,"text",value)
