@@ -155,6 +155,10 @@ class MockProvider(BaseHTTPRequestHandler):
                 ident = True
             if primary.startswith('legacy-copy-typo'):
                 text += '!'
+            if not primary and support.startswith('legacy-empty-primary'):
+                decision, text = 'primary', ''
+            if not support and primary.startswith('legacy-empty-support'):
+                decision, text = 'support', ' \t'
             if primary.startswith('compact-long') and decision != 'corrected':
                 result.append(dict(id=ident, decision=decision))
             else:
@@ -433,6 +437,15 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
         assert answer=={'status':'ok','fingerprint':fingerprint,'items':[
             {'id':1,'decision':'review','text':items[0]['primary']},
             {'id':2,'decision':'primary','text':'true'}]},answer
+        # Legacy providers can echo blank evidence rather than omit text.
+        items=[{'id':1,'primary':'','support':'legacy-empty-primary: Support.'},
+               {'id':2,'primary':'legacy-empty-support: Original.','support':''},
+               {'id':3,'primary':'true','support':'false'}]
+        answer,_=native_payload(merge_request(fingerprint,items))
+        assert answer=={'status':'ok','fingerprint':fingerprint,'items':[
+            {'id':1,'decision':'review','text':items[0]['support']},
+            {'id':2,'decision':'review','text':items[1]['primary']},
+            {'id':3,'decision':'primary','text':'true'}]},answer
         # Long-video simulation: sequential batches, all IDs unique and
         # original texts reconstructed from provider decisions only. Count
         # response JSON UTF-8 bytes against equivalent legacy copies.

@@ -265,8 +265,8 @@ VocabSmartMergeParse(data,provider,p) {
         ; Compact decisions have exactly id+decision. A legacy full row can
         ; include text, but no other key/type or unbounded string is accepted.
         hasText := row.Has("text")
-        if (row.Count=3)!=hasText || (hasText && (!VocabSmartMergeTextValid(row["text"],1200) || !VocabSmartMergeHasText(row["text"])))
-            || (row["decision"]="corrected" && !hasText)
+        if (row.Count=3)!=hasText || (hasText && !VocabSmartMergeTextValid(row["text"],1200))
+            || (row["decision"]="corrected" && (!hasText || !VocabSmartMergeHasText(row["text"])))
             VocabChromeTranslationFail("invalid_merge")
         item := source[row["id"]], decision := row["decision"], fallback := VocabSmartMergeFallback(item)
         if decision="corrected" {

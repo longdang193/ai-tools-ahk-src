@@ -79,6 +79,25 @@ try {
     }
     missing:=VocabSmartMergeParse(Fixture([Map("id",11,"decision","primary"),compact[2],compact[3]]),"openai",request)
     Check(missing[3]["decision"]="review" && missing[3]["text"]=request["items"][3]["support"],"absent selected source falls back to actual evidence")
+    ; Empty/whitespace legacy copies are well-shaped source choices, not
+    ; corrections. Review the affected row and retain every other decision.
+    for copied in ["", " `t`n", Chr(0x3000)] {
+        for decision in ["primary","support","review"] {
+            blank:=VocabSmartMergeParse(Fixture([compact[1],compact[2],Map("id",7,"decision",decision,"text",copied)]),"openai",request)
+            Check(blank[1]["decision"]="review" && StrCompare(blank[1]["text"],request["items"][1]["primary"],true)=0,"blank legacy source copy downgrades one row")
+            Check(VocabJson(blank[2])=VocabJson(result[2]) && VocabJson(blank[3])=VocabJson(result[3]),"blank legacy source copy keeps other valid choices")
+        }
+        absent:=VocabSmartMergeParse(Fixture([Map("id",11,"decision","primary","text",copied),compact[2],compact[3]]),"openai",request)
+        Check(absent[3]["decision"]="review" && StrCompare(absent[3]["text"],request["items"][3]["support"],true)=0,"blank absent-primary choice falls back to actual support")
+        Check(VocabJson(absent[1])=VocabJson(result[1]) && VocabJson(absent[2])=VocabJson(result[2]),"blank absent-primary choice retains peers")
+        noSupport:=request.Clone(),noSupport["items"]:=[Map("id",7,"primary","Original.","support",""),request["items"][2],request["items"][3]]
+        absent:=VocabSmartMergeParse(Fixture([compact[1],compact[2],Map("id",7,"decision","support","text",copied)]),"openai",noSupport)
+        Check(absent[1]["decision"]="review" && absent[1]["text"]="Original.","blank absent-support choice falls back to actual primary")
+        Check(VocabJson(absent[2])=VocabJson(result[2]) && VocabJson(absent[3])=VocabJson(result[3]),"blank absent-support choice retains peers")
+        ExpectFailure(Fixture([rows[1],rows[2],Map("id",7,"decision","corrected","text",copied)]),request,"invalid_merge")
+    }
+    for malformed in [false,123,Repeat("x",1201),"x" Chr(1)]
+        ExpectFailure(Fixture([rows[1],rows[2],Map("id",7,"decision","primary","text",malformed)]),request,"invalid_merge")
     encoded:=VocabChromeTranslationReplyJson(Map("status","ok","items",result,"fingerprint",token))
     decoded:=Jxon_Load(&encoded,"strict",true)
     Check(Type(decoded["items"][2]["text"])="String" && StrCompare(decoded["items"][3]["text"],rows[1]["text"],true)=0,"pipe strings preserved")
