@@ -281,7 +281,7 @@ VocabImageOpen(*) {
     g := Gui("+Owner" w["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture - Image")
     g.SetFont("s10", "Segoe UI")
     g.AddText("x12 y16 w54 h22", "Model")
-    modelChoice := g.AddDropDownList("x70 y12 w482 Choose1",options["labels"])
+    modelChoice := UIThemeDropDown(g, "x70 y12 w482 Choose1",options["labels"])
     g.AddText("x12 y40 w540 h38", "Choose, drop or paste an image (Win+Shift+S for a screenshot). Drag to crop. Only the selected area is sent to the AI provider when you click Generate.")
     choose := g.AddButton("x12 y82 w116 h30", "Choose image...")
     paste := g.AddButton("x136 y82 w116 h30", "Paste image")

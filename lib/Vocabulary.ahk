@@ -1664,7 +1664,7 @@ VocabSettings(*) {
     g.SetFont("s10", "Segoe UI")
     savedTheme := UIThemeNormalize(state.Get("appearance", "system"))
     g.AddText("xm", "Appearance")
-    appearance := g.AddDropDownList("x+12 yp-4 w180", ["System", "Light", "Dark"])
+    appearance := UIThemeDropDown(g, "x+12 yp-4 w180", ["System", "Light", "Dark"])
     VocabChoose(appearance, ["System", "Light", "Dark"], savedTheme = "dark" ? "Dark" : (savedTheme = "light" ? "Light" : "System"))
     appearance.OnEvent("Change", (*) => UIThemeSetMode(appearance.Text))
     g.AddText("xm w480", "Languages")
@@ -1679,13 +1679,13 @@ VocabSettings(*) {
     ; not modify the language, provider settings, deck or export queue.
     VocabChromeSettingsControls(g)
     g.AddText("xm", "Anki deck")
-    deck := g.AddDropDownList("xm w480", [])
+    deck := UIThemeDropDown(g, "xm w480", [])
     g.AddText("xm", "Existing Anki note type")
-    model := g.AddDropDownList("xm w480", [])
+    model := UIThemeDropDown(g, "xm w480", [])
     fields := []
     for _, label in ["Word or phrase", "Meaning", "Example sentence", "Sentence translation"] {
         g.AddText("xm", label)
-        fields.Push(g.AddDropDownList("xm w480", []))
+        fields.Push(UIThemeDropDown(g, "xm w480", []))
     }
     notice := g.AddText("xm w480 h40", "Connect to Anki Desktop to load decks and fields.")
     refresh := g.AddButton("xm w135", "Refresh from Anki")
