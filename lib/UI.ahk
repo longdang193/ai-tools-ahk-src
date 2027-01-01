@@ -1,6 +1,8 @@
 ; UI.ahk - User interface (menus, GUI, tray)
 ; Part of ai-tools-ahk - https://github.com/ecornell/ai-tools-ahk
 
+#Include %A_LineFile%\..\Appearance.ahk
+
 ;# Globals (shared with main script)
 global _iMenu := ""
 global _displayResponse := false
@@ -581,6 +583,7 @@ ShowReviewBeforeSend(initialPromptName, selectedText) {
         ; Initial load
         LoadTemplate(initialIndex)
 
+        UIThemeApply(reviewGui, [btnSend])
         reviewGui.Show("AutoSize Center")
         ; Block until user closes window (Send/Cancel destroys GUI)
         try {
@@ -950,6 +953,7 @@ CreateResponseViewer(text, hooks := "") {
 
         _responseViewers[viewer["hwnd"]] := viewer
 
+        UIThemeApply(MyGui)
         MyGui.Show("AutoSize Center")
         MaybeInjectViewerInitFailure(hooks, "show")
         browserControl.Focus()

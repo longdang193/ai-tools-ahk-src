@@ -9,6 +9,7 @@
     "README.md",
     "LICENSE",
     "lib/API.ahk",
+    "lib/Appearance.ahk",
     "lib/Config.ahk",
     "lib/Selection.ahk",
     "lib/UI.ahk",

@@ -93,6 +93,7 @@ if not (FileExist(SETTINGS_FILE)) {
     providerGui.OnEvent("Close", (*) => (providerGui.selectedProvider := "cancel", providerGui.Hide()))
     providerGui.OnEvent("Escape", (*) => (providerGui.selectedProvider := "cancel", providerGui.Hide()))
 
+    UIThemeApply(providerGui)
     providerGui.Show("w400 h300")
 
     ; Wait for user to make a selection
@@ -180,6 +181,8 @@ SetHotkeySyncCallback(SyncApplicationHotkeys)
 
 ;# Initialize configuration from modules
 InitConfig()
+; Load the persisted appearance lazily with the first real UI, not during startup.
+UIThemeUsePreferenceLoader(() => VocabEnsureState().Get("appearance", "system"))
 
 ;# Start settings file monitoring
 CheckSettings()
