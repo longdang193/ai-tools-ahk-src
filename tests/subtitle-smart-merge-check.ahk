@@ -66,6 +66,19 @@ try {
     Check(result[1]["decision"]="corrected" && result[1]["text"]="Das ist so eine Situation.","evidence grounded contextual article accepted")
     Check(result[2]["text"]="true" && Type(result[2]["text"])="String","literal result true")
     Check(StrCompare(result[3]["text"],"你好 đẹp 😀",true)=0,"multilingual support result")
+    ; The provider should not have to retype exact source captions. Compact
+    ; source choices reconstruct locally and preserve the strict bridge shape.
+    compact:=[Map("id",11,"decision","support"),Map("id",9,"decision","review"),rows[3]]
+    compactResult:=VocabSmartMergeParse(Fixture(compact),"openai",request)
+    Check(VocabJson(compactResult)=VocabJson(result),"compact choices reconstruct exact multilingual and literal source")
+    for decision in ["primary","support","review"] {
+        mismatch:=[compact[1],compact[2],Map("id",7,"decision",decision,"text","typo from model")]
+        safe:=VocabSmartMergeParse(Fixture(mismatch),"openai",request)
+        Check(safe[1]["decision"]="review" && safe[1]["text"]=request["items"][1]["primary"],"legacy model-copy typo downgrades one row")
+        Check(safe[2]["text"]="true" && StrCompare(safe[3]["text"],rows[1]["text"],true)=0,"other compact rows survive source-copy typo")
+    }
+    missing:=VocabSmartMergeParse(Fixture([Map("id",11,"decision","primary"),compact[2],compact[3]]),"openai",request)
+    Check(missing[3]["decision"]="review" && missing[3]["text"]=request["items"][3]["support"],"absent selected source falls back to actual evidence")
     encoded:=VocabChromeTranslationReplyJson(Map("status","ok","items",result,"fingerprint",token))
     decoded:=Jxon_Load(&encoded,"strict",true)
     Check(Type(decoded["items"][2]["text"])="String" && StrCompare(decoded["items"][3]["text"],rows[1]["text"],true)=0,"pipe strings preserved")
@@ -77,8 +90,7 @@ try {
     badrows:=[rows[1],rows[2],rows[1]]
     ExpectFailure(Fixture(badrows),request,"invalid_merge")
     for invalid in [Map("id",99,"decision","primary","text","x"),Map("id",7,"decision","bogus","text","x"),Map("id",7,"decision","primary`n","text","x"),
-        Map("id",7,"decision","primary","text","invented"),Map("id",7,"decision","support","text","different"),
-        Map("id",7,"decision","review","text","different"),Map("id",7,"decision","corrected","text",""),
+        Map("id",7,"decision","primary","extra","x"),Map("id",7,"decision","corrected"),Map("id",7,"decision","corrected","text",""),
         Map("id",7,"decision","corrected","text",false),Map("id",7,"decision","corrected","text","x","extra",1)]
         ExpectFailure(Fixture([rows[1],rows[2],invalid]),request,"invalid_merge")
     for payload in ['{"items":[{"id":true,"decision":"primary","text":"x"}]}', '{"items":[{"id":7.0,"decision":"primary","text":"x"}]}',
@@ -128,6 +140,7 @@ try {
     Check(VocabSmartMergeFingerprintValid(id),"opaque token format")
     Check(VocabSmartMergeContext()["fingerprint"]=id,"fingerprint stable under unchanged config")
     Check(prepared["body"]["model"]="effective-model" && prepared["body"]["max_tokens"]=4096,"effective VOCAB model and bounded tokens")
+    Check(!prepared["body"].Has("response_format"),"custom compatible provider unaffected by provider-specific JSON mode")
     request["fingerprint"]:=id
     actual:=VocabSmartMergePrepare(request)
     prompt:=actual["body"]["messages"][1]["content"]
@@ -154,6 +167,7 @@ try {
     _settingsCache["vocabulary_capture.reasoning_effort"]:="low"
     ds:=VocabSmartMergeContext(),request["fingerprint"]:=ds["fingerprint"],actual:=VocabSmartMergePrepare(request)
     Check(ds["provider"]="deepseek" && actual["body"]["model"]="deepseek-flash" && actual["body"]["reasoning_effort"]="low","DeepSeek model/effort reused")
+    Check(actual["body"]["response_format"]["type"]="json_object","DeepSeek direct uses documented JSON output mode")
     _settingsCache["vocabulary_capture.reasoning_effort"]:="none"
     Check(VocabSmartMergeContext()["fingerprint"]!=ds["fingerprint"],"thinking effort invalidates receipt")
     _configGeneration++

@@ -153,7 +153,12 @@ class MockProvider(BaseHTTPRequestHandler):
                 ident += 1000
             elif primary == 'merge-bool-id':
                 ident = True
-            result.append(dict(id=ident, decision=decision, text=text))
+            if primary.startswith('legacy-copy-typo'):
+                text += '!'
+            if primary.startswith('compact-long') and decision != 'corrected':
+                result.append(dict(id=ident, decision=decision))
+            else:
+                result.append(dict(id=ident, decision=decision, text=text))
         content = json.dumps({'items': result}, ensure_ascii=True)
         if mode == 'merge-bad-json':
             content = '{"items":['
@@ -219,6 +224,14 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             Sleep(350)
         ''' + old,1)
     translation.write_text(code, encoding='utf-8-sig')
+    # Exercise recognized DeepSeek body construction via a loopback-only
+    # origin in the scratch source. No network request reaches DeepSeek.
+    api = root / 'lib' / 'API.ahk'
+    code = api.read_text(encoding='utf-8-sig')
+    old = 'DetectProvider(endpoint) {'
+    assert code.count(old) == 1
+    code = code.replace(old, old + '\n    if RegExMatch(endpoint,"^http://127\\.0\\.0\\.1:\\d+/deepseek-test/")\n        return "deepseek"',1)
+    api.write_text(code, encoding='utf-8-sig')
     bridge = root / "lib" / "VocabularyChromeBridge.ahk"
     host_source = root / "chrome-bridge" / "NativeHost.cs"
     unique = "AI Tools Vocabulary Capture Bridge v1 fixture " + str(os.getpid())
@@ -240,10 +253,10 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
     app = None
     owns_registry = False
 
-    def write_settings(gemini=False, independent=False, model="cheap-override"):
+    def write_settings(gemini=False, independent=False, model="cheap-override", deepseek=False):
         base = f"http://127.0.0.1:{provider.server_port}/"
         def endpoint(use_gemini):
-            return base + ("generativelanguage.googleapis.com/{model}:generateContent" if use_gemini else "v1/chat/completions")
+            return base + ("generativelanguage.googleapis.com/{model}:generateContent" if use_gemini else "deepseek-test/v1/chat/completions" if deepseek else "v1/chat/completions")
         mining_endpoint = endpoint(not gemini if independent else gemini)
         translation = (
             f"[mode_translation]\nendpoint={endpoint(gemini)}\napi_key=mock-translation-key\nmodel=translation-profile\n"
@@ -411,6 +424,40 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
         write_settings(gemini)
         return new_fingerprint
 
+    def compact_checks(gemini, deepseek=False):
+        fingerprint=merge_context()
+        # A single recopy mismatch should not invalidate the other good rows.
+        items=[{'id':1,'primary':'legacy-copy-typo: Original.','support':'Original.'},
+               {'id':2,'primary':'true','support':'false'}]
+        answer,_=native_payload(merge_request(fingerprint,items))
+        assert answer=={'status':'ok','fingerprint':fingerprint,'items':[
+            {'id':1,'decision':'review','text':items[0]['primary']},
+            {'id':2,'decision':'primary','text':'true'}]},answer
+        # Long-video simulation: sequential batches, all IDs unique and
+        # original texts reconstructed from provider decisions only. Count
+        # response JSON UTF-8 bytes against equivalent legacy copies.
+        before=len(calls)
+        compact_bytes=legacy_bytes=0
+        for batch in range(12):
+            items=[]
+            for row in range(8):
+                text=f'compact-long batch {batch} row {row}: ' + ('Ein sicherer Testabschnitt mit neutralen Beispielsätzen. ' * 5)
+                items.append({'id':batch*8+row,'primary':text,'support':text})
+            assert sum(len(x['primary'])+len(x['support']) for x in items)<6000
+            answer,_=native_payload(merge_request(fingerprint,items))
+            expected=[{'id':x['id'],'decision':'primary','text':x['primary']} for x in items]
+            assert answer=={'status':'ok','fingerprint':fingerprint,'items':expected},answer
+            compact_bytes+=len(json.dumps({'items':[{'id':x['id'],'decision':'primary'} for x in items]},ensure_ascii=True).encode())
+            legacy_bytes+=len(json.dumps({'items':expected},ensure_ascii=True).encode())
+            _,body,_=calls[-1]
+            if deepseek:
+                assert body['response_format']=={'type':'json_object'} and body['reasoning_effort']=='none',body.keys()
+            else:
+                assert 'response_format' not in body,body.keys()
+        assert len(calls)==before+12
+        assert compact_bytes<legacy_bytes*.3
+        print(f'PASS compact long-video batches ({96} rows), one recopy mismatch isolated, mock result JSON {legacy_bytes} -> {compact_bytes} bytes')
+
     try:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key):
@@ -454,6 +501,7 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
                 print(f"PASS {provider_name} {mode} provider bytes rejected ({elapsed:.2f}s)")
             assert native(["after-errors"])[0] == {"status": "ok", "texts": ["OK after-errors"]}
             old_fingerprint=smart_checks(gemini)
+            compact_checks(gemini)
             stop_app()
             start_app()
             assert merge_context()!=old_fingerprint, "Receipt should change across script restart"
@@ -473,6 +521,15 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
             print(f"PASS {'Gemini' if gemini else 'OpenAI-compatible'} independent route with opposite mining provider ({elapsed:.2f}s)")
             smart_checks(gemini,independent=True)
             stop_app()
+        # Recognized direct DeepSeek request mode checked against offline
+        # HTTP loopback only; existing translation still uses JSON array
+        # prompt without forcing an incompatible JSON-object response mode.
+        write_settings(False,deepseek=True,model='deepseek-flash')
+        start_app()
+        assert native(['deepseek-translation'])[0]=={'status':'ok','texts':['OK deepseek-translation']}
+        assert 'response_format' not in calls[-1][1]
+        compact_checks(False,deepseek=True)
+        stop_app()
         assert not unexpected, ("Unexpected mock provider calls",unexpected)
         print(f"PASS all {len(calls)} mock provider calls were expected subtitle operations")
     finally:
