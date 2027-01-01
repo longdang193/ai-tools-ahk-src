@@ -130,7 +130,8 @@ function Run-DeterministicTest {
     param(
         [string]$Label,
         [string]$ScriptPath,
-        [string]$ExtraArgs = ""
+        [string]$ExtraArgs = "",
+        [switch]$ShowOutput
     )
     $argLine = '/ErrorStdOut "' + $ScriptPath + '"'
     if ($ExtraArgs) { $argLine += " $ExtraArgs" }
@@ -165,6 +166,7 @@ function Run-DeterministicTest {
     })
     if ($passed) {
         Write-Host "  [PASS] $Label"
+        if ($ShowOutput -and $details) { Write-Host "         $details" }
     } else {
         Write-Host "  [FAIL] $Label (exit=$($res.ExitCode))"
         if ($details) { Write-Host "         $details" }
@@ -177,7 +179,7 @@ Run-DeterministicTest -Label "tests/subtitle-translation-check.ahk" -ScriptPath 
 Run-DeterministicTest -Label "tests/vocabulary-capture-roundtrip-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-capture-roundtrip-check.ahk")
 Run-DeterministicTest -Label "tests/vocabulary-auto-generate-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-auto-generate-check.ahk")
 Run-DeterministicTest -Label "tests/vocabulary-correction-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-correction-check.ahk")
-Run-DeterministicTest -Label "tests/vocabulary-image-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-image-check.ahk")
+Run-DeterministicTest -Label "tests/vocabulary-image-check.ahk (local mock HTTP)" -ScriptPath (Join-Path $testsDir "vocabulary-image-check.ahk") -ShowOutput
 Run-DeterministicTest -Label "tests/runtime-checks.ahk" -ScriptPath (Join-Path $testsDir "runtime-checks.ahk")
 Run-DeterministicTest -Label "tests/markdown-output-safety-check.ahk" -ScriptPath (Join-Path $testsDir "markdown-output-safety-check.ahk")
 Write-Host "Running tests/first-run-setup-check.ps1"

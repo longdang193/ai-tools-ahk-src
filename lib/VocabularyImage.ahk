@@ -191,7 +191,13 @@ class VocabImageBitmap {
     }
     ; Render only the selected source rectangle, with no EXIF/file metadata.
     Render(rect, width, height, outline := false) {
-        out := VocabImageBitmap.Blank(width, height), graphics := 0
+        out := VocabImageBitmap.Blank(width, height)
+        this.RenderInto(out, rect, outline)
+        return out
+    }
+    ; Reuse the bounded local preview canvas. Never use it for the upload crop.
+    RenderInto(out, rect, outline := false) {
+        width := out.width, height := out.height, graphics := 0
         if DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", out.ptr, "ptr*", &graphics)
             throw Error("Unable to render image.")
         try {
@@ -208,7 +214,6 @@ class VocabImageBitmap {
                 }
             }
         } finally DllCall("gdiplus\GdipDeleteGraphics", "ptr", graphics)
-        return out
     }
     HBitmap() {
         handle := 0
@@ -346,6 +351,7 @@ VocabImageInvalidate(data,message,clearImage := false) {
     data["notice"].Text := message
     if clearImage {
         VocabImageReleasePicture(data["picture"].Hwnd)
+        VocabImageReleaseFrame(data)
         data["bitmap"] := "", data["scaled"] := ""
         data["reset"].Enabled := false
     }
@@ -358,6 +364,7 @@ VocabImagePaste(data) {
 }
 
 VocabImageSetBitmap(data, bitmap) {
+    VocabImageReleaseFrame(data)
     data["bitmap"] := bitmap
     scale := Min(540/bitmap.width, 300/bitmap.height)
     data["picture"].Move(12, 120, Max(1, Round(bitmap.width*scale)), Max(1, Round(bitmap.height*scale)))
@@ -393,9 +400,33 @@ VocabImageRenderPreview(data, rect := unset) {
         throw Error("Image preview is unavailable.")
     sx := size[1]/bitmap.width, sy := size[2]/bitmap.height
     outline := [Round(rect[1]*sx),Round(rect[2]*sy),Round(rect[3]*sx)-1,Round(rect[4]*sy)-1]
-    preview := data["scaled"].Render([0,0,size[1],size[2]],size[1],size[2],outline).HBitmap()
-    VocabImageSetPicture(hwnd,preview)
+    VocabImagePresent(data,data["scaled"],[0,0,size[1],size[2]],size[1],size[2],outline)
     data["notice"].Text := "Selected: " rect[3] " x " rect[4] " px. Drag another region or use Full image."
+}
+
+; Only local presentation is reused. Each committed request still prepares
+; a fresh crop from the original image, not the scaled/outlined preview.
+VocabImagePresent(data, source, rect, width, height, outline := false) {
+    key := JoinArray(rect,":") ":" width ":" height ":" (IsObject(outline) ? JoinArray(outline,":") : "")
+    priorCritical := A_IsCritical
+    Critical("On")
+    try {
+        frame := data.Get("frame","")
+        if IsObject(frame) && data.Get("frameSource","") = source && data.Get("frameKey","") == key
+            return false
+        if !IsObject(frame) || frame.width != width || frame.height != height
+            frame := VocabImageBitmap.Blank(width,height)
+        ; Invalidate before rendering in case a failed presentation is retried.
+        data["frameKey"] := ""
+        source.RenderInto(frame,rect,outline)
+        VocabImageSetPicture(data["picture"].Hwnd,frame.HBitmap())
+        data["frame"] := frame, data["frameSource"] := source, data["frameKey"] := key
+        return true
+    } finally Critical(priorCritical)
+}
+
+VocabImageReleaseFrame(data) {
+    data["frame"] := "", data["frameSource"] := "", data["frameKey"] := ""
 }
 
 VocabImageSetPicture(hwnd,preview) {
@@ -491,6 +522,7 @@ VocabImageClose(data) {
         DllCall("ReleaseCapture")
     ; Detach the static control before deleting its GDI handle.
     VocabImageReleasePicture(data["picture"].Hwnd)
+    VocabImageReleaseFrame(data)
     data["bitmap"] := "", data["scaled"] := ""
     return VocabCloseModal(data["gui"])
 }
@@ -656,13 +688,14 @@ VocabImageInspectRect(width,height,viewW,viewH,horizontal,vertical) {
 VocabImageInspectRender(data) {
     crop := data["crop"], viewport := data["viewport"]
     rect := VocabImageInspectRect(crop.width,crop.height,viewport[1],viewport[2],data["horizontal"].Value,data["vertical"].Value)
-    VocabImageSetPicture(data["picture"].Hwnd,crop.Render(rect,rect[3],rect[4]).HBitmap())
+    VocabImagePresent(data,crop,rect,rect[3],rect[4])
     data["notice"].Text := "100% · " crop.width " x " crop.height " px · offset " rect[1] ", " rect[2]
 }
 
 VocabImageInspectClose(data) {
     global _vocabModal
     VocabImageReleasePicture(data["picture"].Hwnd)
+    VocabImageReleaseFrame(data)
     data["crop"] := ""
     data["gui"].Destroy()
     _vocabModal := data["parent"]

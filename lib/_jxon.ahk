@@ -169,7 +169,7 @@ Jxon_Load(&src, args*) {
 	return tree[1]
 }
 
-Jxon_Dump(obj, indent:="", lvl:=1) {
+Jxon_Dump(obj, indent:="", lvl:=1, escapeSlashes:=true) {
 	if IsObject(obj) {
         If !(obj is Array || obj is Map || obj is String || obj is Number)
 			throw Error("Object type not supported.", -1, Format("<Object at 0x{:p}>", ObjPtr(obj)))
@@ -197,9 +197,9 @@ Jxon_Dump(obj, indent:="", lvl:=1) {
 				throw Error("Invalid object key.", -1, k ? Format("<Object at 0x{:p}>", ObjPtr(obj)) : "<blank>")
 			
 			if !is_array ;// key ; ObjGetCapacity([k], 1)
-				outParts.Push((ObjGetCapacity([k]) ? Jxon_Dump(k) : escape_str(k)) (indent ? ": " : ":"))
+				outParts.Push((ObjGetCapacity([k]) ? Jxon_Dump(k, "", 1, escapeSlashes) : escape_str(k)) (indent ? ": " : ":"))
 			
-			outParts.Push(Jxon_Dump(v, indent, lvl))
+			outParts.Push(Jxon_Dump(v, indent, lvl, escapeSlashes))
 			outParts.Push(indent ? ",`n" . indt : ",")
 		}
 
@@ -232,13 +232,19 @@ Jxon_Dump(obj, indent:="", lvl:=1) {
 	}
 	
     escape_str(obj) {
+        ; Opt-in compact image JSON: the base64 data URI has no characters
+        ; requiring escaping (RFC 8259 permits literal forward slashes).
+        ; Preserve the legacy serializer and slash escaping by default.
+        if !escapeSlashes && !RegExMatch(obj, '[\x01-\x1F"\\]')
+            return '"' obj '"'
         obj := StrReplace(obj,"\","\\")
         obj := StrReplace(obj,"`t","\t")
         obj := StrReplace(obj,"`r","\r")
         obj := StrReplace(obj,"`n","\n")
         obj := StrReplace(obj,"`b","\b")
         obj := StrReplace(obj,"`f","\f")
-        obj := StrReplace(obj,"/","\/")
+        if escapeSlashes
+            obj := StrReplace(obj,"/","\/")
         obj := StrReplace(obj,'"','\"')
         
         while RegExMatch(obj, "[\x01-\x1F]", &control)

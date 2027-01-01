@@ -232,6 +232,11 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
     return Integer(value)
 }
 
+; Image data URIs can be megabytes. Keep base64 in the standard JSON
+; string path but avoid repeated escape passes and escaped forward slashes.
+; Text requests retain the exact legacy serialization.
+APISerializeBody(body, imageRequest := false) => Jxon_dump(body, "", 1, !imageRequest)
+
 ;# Prepare and dispatch one asynchronous API request
 CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset, imagePayload := unset) {
     global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
@@ -295,7 +300,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             return
         }
     }
-    bodyJson := Jxon_dump(body)
+    bodyJson := APISerializeBody(body, IsSet(imagePayload))
     if IsObject(_requestMetrics)
         _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
     responseType := GetSetting(promptName, "response_type", "")
