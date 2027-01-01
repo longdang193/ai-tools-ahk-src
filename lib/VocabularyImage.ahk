@@ -306,6 +306,7 @@ VocabImageOpen(*) {
     w["gui"].Opt("+Disabled")
     try {
         VocabImageInstallHandlers()
+        UIThemeApply(g, [generate])
         g.Show("w564 h581")
     } catch as e {
         VocabImageClose(data)
@@ -640,8 +641,10 @@ VocabImageReview(w,job,result) {
     g.OnEvent("Escape", (*) => VocabImageCancelReview(w,g,picture,job))
     _vocabModal := g
     w["gui"].Opt("+Disabled")
-    try g.Show()
-    catch as e {
+    try {
+        UIThemeApply(g, [original])
+        g.Show()
+    } catch as e {
         VocabImageCloseReview(g,picture,job)
         throw e
     }
@@ -673,6 +676,7 @@ VocabImageInspect(parent,crop) {
         VocabImageInspectRender(data)
         parent.Opt("+Disabled")
         _vocabModal := g
+        UIThemeApply(g)
         g.Show("w582 h510")
     } catch as e {
         VocabImageInspectClose(data)

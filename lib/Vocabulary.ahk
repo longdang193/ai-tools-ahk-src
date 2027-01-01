@@ -255,8 +255,6 @@ VocabSwitchMode(*) {
 
 VocabBuildWindow() {
     g := Gui("+AlwaysOnTop +ToolWindow +Resize +MinSize640x585", "AI Tools · Vocabulary Capture")
-    windowBackground := "F5F6F9"
-    g.BackColor := windowBackground
     g.SetFont("s10", "Segoe UI")
     g.SetFont("s16 Bold")
     heading := g.AddText("x18 y14 w277 h30", "Mine vocabulary")
@@ -279,7 +277,7 @@ VocabBuildWindow() {
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning", "Anki status"])
     list.ModifyCol(1, 210), list.ModifyCol(2, 325), list.ModifyCol(3, 110)
     cellEditor := g.AddEdit("x0 y0 w100 h24 Hidden -Multi", "")
-    listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100 Background" windowBackground, "")
+    listSplitter := g.AddText("x18 y442 w674 h12 Center +0x100", "")
     exampleLabel := g.AddText("x18 y449 w365", "Example in context")
     newExample := g.AddButton("x388 y442 w140 h27 Disabled", "New example")
     toggleExample := g.AddButton("x534 y442 w158 h27 Disabled", "Use original")
@@ -290,7 +288,7 @@ VocabBuildWindow() {
     } else {
         example := g.AddEdit("x18 y471 w674 h65 ReadOnly Wrap VScroll", "")
     }
-    translationSplitter := g.AddText("x18 y538 w674 h12 Center +0x100 Background" windowBackground, "")
+    translationSplitter := g.AddText("x18 y538 w674 h12 Center +0x100", "")
     translationLabel := g.AddText("x18 y551 w674 h19", "Sentence translation")
     translation := g.AddEdit("x18 y570 w674 h100 ReadOnly Wrap VScroll", "")
     add := g.AddButton("x18 y586 w158 h32 Disabled", "+ Add selected")
@@ -329,6 +327,7 @@ VocabBuildWindow() {
     g.OnEvent("Size", VocabOnSize.Bind(w))
     VocabInstallWindowHandlers()
     VocabApplyLayout(w, 710, 730)
+    UIThemeApply(g, [generate, add])
     return w
 }
 
@@ -957,6 +956,8 @@ VocabSetPreview(w, entry) {
                 SendMessage(0x444, 1, cf.Ptr, control.Hwnd)
             }
             SendMessage(0xB1, 0, 0, control.Hwnd)
+            control._aiThemeSpans := ranges
+            UIThemeRichColors(control, ranges)
         }
         w["previewText"] := text
         w["previewRanges"] := rangeKey
@@ -1146,8 +1147,10 @@ VocabReviewCorrection(w, job, prepared) {
     _vocabModal := g
     w["gui"].Opt("+Disabled")
     w["status"].Text := "Review the proposed correction before enrichment."
-    try g.Show()
-    catch as e {
+    try {
+        UIThemeApply(g)
+        g.Show()
+    } catch as e {
         VocabCloseModal(g)
         throw e
     }
@@ -1176,6 +1179,7 @@ VocabReviewCorrectionFailure(w,job,prepared) {
     w["gui"].Opt("+Disabled")
     w["status"].Text := "Proofreading failed. Use original, edit, or retry."
     try {
+        UIThemeApply(g, [original])
         g.Show()
         cancel.Focus()
     } catch as e {
@@ -1264,6 +1268,7 @@ VocabStatusDetails(w) {
     _vocabModal := g
     w["gui"].Opt("+Disabled")
     try {
+        UIThemeApply(g)
         g.Show()
         close.Focus()
     } catch as e {
@@ -1307,6 +1312,7 @@ VocabViewCorrected(*) {
     g.OnEvent("Escape", (*) => VocabCloseModal(g))
     _vocabModal := g
     w["gui"].Opt("+Disabled")
+    UIThemeApply(g)
     g.Show()
 }
 
@@ -1656,7 +1662,12 @@ VocabSettings(*) {
     state := VocabEnsureState()
     g := Gui("+Owner" _vocabWindow["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture · Settings")
     g.SetFont("s10", "Segoe UI")
-    g.AddText("w480", "Languages")
+    savedTheme := UIThemeNormalize(state.Get("appearance", "system"))
+    g.AddText("xm", "Appearance")
+    appearance := g.AddDropDownList("x+12 yp-4 w180", ["System", "Light", "Dark"])
+    VocabChoose(appearance, ["System", "Light", "Dark"], savedTheme = "dark" ? "Dark" : (savedTheme = "light" ? "Light" : "System"))
+    appearance.OnEvent("Change", (*) => UIThemeSetMode(appearance.Text))
+    g.AddText("xm w480", "Languages")
     g.AddText("xm", "Target language")
     target := g.AddEdit("xm w480", state["target"])
     g.AddText("xm", "Translation language")
@@ -1680,15 +1691,16 @@ VocabSettings(*) {
     refresh := g.AddButton("xm w135", "Refresh from Anki")
     save := g.AddButton("x+8 w120 Default", "Save")
     close := g.AddButton("x+8 w100", "Cancel")
-    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
+    data := Map("gui", g, "target", target, "translation", translation, "autoGenerate", autoGenerate, "autoCorrectSource", autoCorrect, "appearance", appearance, "deck", deck, "model", model, "fields", fields, "notice", notice, "loaded", false)
     refresh.OnEvent("Click", (*) => VocabLoadDestinations(data, state))
     model.OnEvent("Change", (*) => VocabLoadModelFields(data, state))
     save.OnEvent("Click", (*) => VocabSaveSettings(data, state))
-    close.OnEvent("Click", (*) => VocabCloseModal(g))
-    g.OnEvent("Close", (*) => VocabCloseModal(g))
-    g.OnEvent("Escape", (*) => VocabCloseModal(g))
+    close.OnEvent("Click", (*) => VocabCancelSettings(g, savedTheme))
+    g.OnEvent("Close", (*) => VocabCancelSettings(g, savedTheme))
+    g.OnEvent("Escape", (*) => VocabCancelSettings(g, savedTheme))
     _vocabModal := g
     _vocabWindow["gui"].Opt("+Disabled")
+    UIThemeApply(g, [save])
     g.Show()
     VocabLoadDestinations(data, state)
 }
@@ -1739,6 +1751,11 @@ VocabLoadModelFields(data, state) {
     }
 }
 
+VocabCancelSettings(g, savedTheme) {
+    UIThemeSetMode(savedTheme)
+    return VocabCloseModal(g)
+}
+
 VocabSaveSettings(data, state) {
     global _vocabWindow, _vocabState
     try {
@@ -1749,6 +1766,7 @@ VocabSaveSettings(data, state) {
         updated["target"] := target, updated["translation"] := translation
         updated["autoGenerate"] := data["autoGenerate"].Value = 1
         updated["autoCorrectSource"] := data["autoCorrectSource"].Value = 1
+        updated["appearance"] := UIThemeNormalize(data.Has("appearance") ? data["appearance"].Text : state.Get("appearance", "system"))
         if data["loaded"] && (data["deck"].Text != "" || data["model"].Text != "") {
             fields := []
             for _, control in data["fields"]
@@ -1760,6 +1778,7 @@ VocabSaveSettings(data, state) {
         }
         VocabSaveState(updated)
         _vocabState := updated
+        UIThemeSetMode(updated["appearance"])
         _vocabWindow["language"].Text := target "  →  " translation
         if StrCompare(target, state["target"], true) != 0 || StrCompare(translation, state["translation"], true) != 0
             || (!_vocabWindow["ask"] && VocabAutoCorrectEnabled(updated) != VocabAutoCorrectEnabled(state)) {
@@ -1813,6 +1832,7 @@ VocabQueue(*) {
     g.OnEvent("Escape", (*) => VocabCloseModal(g))
     _vocabModal := g
     _vocabWindow["gui"].Opt("+Disabled")
+    UIThemeApply(g)
     g.Show()
 }
 

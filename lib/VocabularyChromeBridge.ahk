@@ -1,3 +1,5 @@
+#Include %A_LineFile%\..\Appearance.ahk
+
 global _vocabChromeBridge := ""
 global _vocabChromeManaging := false
 global _vocabChromeTranslator := "", _vocabChromeTranslationCancel := ""
@@ -267,5 +269,6 @@ VocabChromeSettingsDialog(*) {
         g.OnEvent("Escape", (*) => (g.Hide(), 1))
     }
     controls["status"].Text := VocabChromeSettingsStatus()
+    UIThemeApply(g)
     g.Show()
 }

@@ -173,6 +173,7 @@ function Run-DeterministicTest {
     }
 }
 
+Run-DeterministicTest -Label "tests/appearance-check.ahk" -ScriptPath (Join-Path $testsDir "appearance-check.ahk") -ShowOutput
 Run-DeterministicTest -Label "tests/vocabulary-capture-check.ahk" -ScriptPath (Join-Path $testsDir "vocabulary-capture-check.ahk")
 Run-DeterministicTest -Label "tests/vocabulary-chrome-bridge-check.ahk" -ScriptPath (Join-Path $testsDir "vocabulary-chrome-bridge-check.ahk")
 Run-DeterministicTest -Label "tests/subtitle-translation-check.ahk" -ScriptPath (Join-Path $testsDir "subtitle-translation-check.ahk")
