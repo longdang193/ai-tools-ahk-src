@@ -43,6 +43,11 @@
 ; https://github.com/cocobelgica/AutoHotkey-JSON
 
 Jxon_Load(&src, args*) {
+    ; Opt-in strict parsing for bounded bridge contracts. Existing callers
+    ; retain their legacy compatibility behaviour. The primitive-only mode
+    ; also rejects booleans/null/floats rather than coercing them to IDs/text.
+    strict := args.Length >= 1 && args[1] = "strict"
+    primitiveOnly := strict && args.Length >= 2 && args[2]
 	key := "", is_key := false
 	stack := [ tree := [] ]
 	next := '"{[01234567890-tfn'
@@ -78,7 +83,10 @@ Jxon_Load(&src, args*) {
 		
 		if i := InStr("{[", ch) { ; start new object / map?
 			val := (i = 1) ? Map() : Array()	; ahk v2
-			
+            if strict && stack.Length > 12
+                throw Error("JSON nesting limit exceeded")
+            if strict && !is_array && obj.Has(key)
+                throw Error("Duplicate JSON property")
 			is_array ? obj.Push(val) : obj[key] := val
 			stack.InsertAt(1,val)
 			
@@ -100,6 +108,11 @@ Jxon_Load(&src, args*) {
 				if !i ? (pos--, next := "'") : 0
 					continue
 
+                if strict {
+                    rawString := SubStr(src, pos+1, i-pos-1)
+                    if !RegExMatch(rawString, '\A(?:[^"\\\x00-\x1F]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+\z')
+                        throw Error("Invalid JSON string")
+                }
 				pos := i ; update pos
 
 				val := StrReplace(val, "\/", "/")
@@ -144,7 +157,11 @@ Jxon_Load(&src, args*) {
 				}
 			} else { ; number | true | false | null
 				val := SubStr(src, pos, i := RegExMatch(src, "[\]\},\s]|$",, pos)-pos)
-				
+                if strict {
+                    pattern := primitiveOnly ? "^-?(?:0|[1-9][0-9]*)$" : "^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$"
+                    if !RegExMatch(val,pattern)
+                        throw Error("Invalid JSON primitive")
+                }
                 if IsInteger(val)
                     val += 0
                 else if IsFloat(val)
@@ -161,11 +178,15 @@ Jxon_Load(&src, args*) {
 				pos += i-1
 			}
 			
+            if strict && !is_array && obj.Has(key)
+                throw Error("Duplicate JSON property")
 			is_array ? obj.Push(val) : obj[key] := val
 			next := obj == tree ? "" : is_array ? ",]" : ",}"
 		}
 	}
 	
+    if strict && (stack.Length != 1 || next != "" || tree.Length != 1)
+        throw Error("Incomplete JSON document")
 	return tree[1]
 }
 

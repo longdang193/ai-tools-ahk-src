@@ -44,7 +44,7 @@ VocabChromeCopyData(wParam, lParam, msg, hwnd) {
     if tag = 0x56434D32 {
         try {
             json := StrGet(ptr, size//2-1, "UTF-16")
-            return IsObject(_vocabChromeTranslator) ? _vocabChromeTranslator.Call(Jxon_Load(&json)) : 0
+            return IsObject(_vocabChromeTranslator) ? _vocabChromeTranslator.Call(Jxon_Load(&json,"strict",true)) : 0
         } catch
             return 0
     }
