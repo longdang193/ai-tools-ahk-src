@@ -1,0 +1,194 @@
+﻿#Requires AutoHotkey v2.0
+#Warn All, Off
+#Include ..\lib\_jxon.ahk
+#Include ..\lib\_Cursor.ahk
+#Include ..\lib\_MD2HTML.ahk
+#Include ..\lib\Utils.ahk
+#Include ..\lib\Config.ahk
+#Include ..\lib\Selection.ahk
+#Include ..\lib\UI.ahk
+#Include ..\lib\API.ahk
+#Include ..\lib\VocabularyCore.ahk
+#Include ..\lib\SubtitleTranslation.ahk
+
+checks:=0, code:=0
+try {
+    token:="0123456789abcdef0123456789abcdef"
+    ctx:=Map("type","smart_merge_context","reply",token)
+    Check(VocabSmartMergeValid(ctx),"valid context request")
+    bad:=ctx.Clone(),bad["extra"]:=1
+    Check(!VocabSmartMergeValid(bad),"context exact keys")
+    request:=Map("type","smart_merge","fingerprint",token,"language","de","context","Adjacent subtitle is context only.","items",[
+        Map("id",7,"primary","Das ist so 1 Situation.","support","Das ist so eine Situation."),
+        Map("id",9,"primary","true","support","false"),Map("id",11,"primary","","support","你好 đẹp 😀")],"reply",token)
+    Check(VocabSmartMergeValid(request),"valid multi-item request with absent primary")
+    for kv in [["fingerprint","not-a-token"],["fingerprint",token "`n"],["language","de-DE"],["language","de`n"],["context",Repeat("x",1001)],["context",123],["reply","..\bad"],["extra",1]] {
+        bad:=request.Clone(),bad[kv[1]]:=kv[2]
+        Check(!VocabSmartMergeValid(bad),"reject invalid " kv[1])
+    }
+    for items in [[],[Map("id",-1,"primary","x","support","")],[Map("id",2147483648,"primary","x","support","")],
+        [Map("id","7","primary","x","support","")],[Map("id",7,"primary"," ","support","`n")],[Map("id",7,"primary",Chr(0x3000),"support","")],
+        [Map("id",7,"primary",123,"support","x")],[Map("id",7,"primary",Repeat("x",1201),"support","x")],
+        [Map("id",7,"primary","x" Chr(1),"support","x")],[Map("id",7,"primary","x","support","y","extra",1)],
+        [Map("id",7,"primary","x","support","y"),Map("id",7,"primary","a","support","b")]] {
+        bad:=request.Clone(),bad["items"]:=items
+        Check(!VocabSmartMergeValid(bad),"reject malformed item set")
+    }
+    bad:=request.Clone(),bad["context"]:=Repeat("x",1000),bad["items"]:=[]
+    loop 3
+        bad["items"].Push(Map("id",A_Index,"primary",Repeat("p",1000),"support",Repeat("s",1000)))
+    Check(!VocabSmartMergeValid(bad),"total cap includes context")
+    bad["context"]:=""
+    Check(VocabSmartMergeValid(bad),"exact 6000 total allowed")
+    bad["items"]:=[]
+    loop 9
+        bad["items"].Push(Map("id",A_Index,"primary","p","support","s"))
+    Check(!VocabSmartMergeValid(bad),"max item count")
+    for raw in ['{"x":true}','{"x":null}','{"x":1.0}','{"x":1e2}','{"x":01}','{"x":1,"x":2}', '{"x":{"y":1,"y":2}}', '{"x":[1}', '{"x":"unterminated', '{"x":"a`n"}x', '{"x":"\q"}', '{"x":"\uD800"}', '{"x":"\u0000"}', '{"x":"a' Chr(10) '"}'] {
+        rejected:=false
+        try Jxon_Load(&raw,"strict",true)
+        catch
+            rejected:=true
+        Check(rejected,"strict primitive rejection")
+    }
+    raw:='{"x":"true","y":"false","z":"\u4F60\u597D \u0111\u1EB9p \uD83D\uDE00","id":1}'
+    row:=Jxon_Load(&raw,"strict",true)
+    Check(Type(row["x"])="String" && row["x"]="true" && Type(row["y"])="String" && row["y"]="false","literal primitive strings")
+    Check(StrCompare(row["z"],"你好 đẹp 😀",true)=0,"strict multilingual Unicode")
+    for raw in ['{"thought":false,"text":"ok"}','{"reason":null,"count":1.5}']
+        Check(Jxon_Load(&raw,"strict") is Map,"strict provider envelope supports ordinary JSON primitives")
+
+    ; Exact provider result contract. Order on wire may differ; output is
+    ; always returned in the original requested id order.
+    rows := [Map("id",11,"decision","support","text","你好 đẹp 😀"), Map("id",9,"decision","review","text","true"), Map("id",7,"decision","corrected","text","Das ist so eine Situation.")]
+    result:=VocabSmartMergeParse(Fixture(rows),"openai",request)
+    Check(result.Length=3 && result[1]["id"]=7 && result[2]["id"]=9 && result[3]["id"]=11,"reordered provider result by id")
+    Check(result[1]["decision"]="corrected" && result[1]["text"]="Das ist so eine Situation.","evidence grounded contextual article accepted")
+    Check(result[2]["text"]="true" && Type(result[2]["text"])="String","literal result true")
+    Check(StrCompare(result[3]["text"],"你好 đẹp 😀",true)=0,"multilingual support result")
+    encoded:=VocabChromeTranslationReplyJson(Map("status","ok","items",result,"fingerprint",token))
+    decoded:=Jxon_Load(&encoded,"strict",true)
+    Check(Type(decoded["items"][2]["text"])="String" && StrCompare(decoded["items"][3]["text"],rows[1]["text"],true)=0,"pipe strings preserved")
+    gem:=VocabJson(Map("candidates",[Map("content",Map("parts",[Map("thought",true,"text","internal"),Map("text",VocabJson(Map("items",rows)))]),"finishReason","STOP")]))
+    ; VocabJson emits integer `true` for bool-valued properties in provider
+    ; fixtures; either truthy representation is ignored by final extraction.
+    Check(VocabSmartMergeParse(gem,"gemini",request)[3]["text"]=rows[1]["text"],"Gemini final text only")
+    ExpectFailure(Fixture([rows[1]]),request,"merge_count_mismatch")
+    badrows:=[rows[1],rows[2],rows[1]]
+    ExpectFailure(Fixture(badrows),request,"invalid_merge")
+    for invalid in [Map("id",99,"decision","primary","text","x"),Map("id",7,"decision","bogus","text","x"),Map("id",7,"decision","primary`n","text","x"),
+        Map("id",7,"decision","primary","text","invented"),Map("id",7,"decision","support","text","different"),
+        Map("id",7,"decision","review","text","different"),Map("id",7,"decision","corrected","text",""),
+        Map("id",7,"decision","corrected","text",false),Map("id",7,"decision","corrected","text","x","extra",1)]
+        ExpectFailure(Fixture([rows[1],rows[2],invalid]),request,"invalid_merge")
+    for payload in ['{"items":[{"id":true,"decision":"primary","text":"x"}]}', '{"items":[{"id":7.0,"decision":"primary","text":"x"}]}',
+        '{"items":[{"id":7,"id":9,"decision":"primary","text":"x"}]}', '{"items":[', '{"items":[]} explanatory prose']
+        ExpectFailure(Envelope(payload),request,"invalid_json")
+    ExpectFailure(Envelope(VocabJson(Map("items",rows)),"length"),request,"response_truncated")
+    ExpectFailure(Envelope("","stop"),request,"empty_response")
+    ExpectFailure(Repeat("x",SUBTITLE_PROVIDER_MAX_BYTES+1),request,"response_too_large")
+
+    ; Semantic failures downgrade the individual valid-shaped row to review,
+    ; never send the invented/changed wording to the browser as a correction.
+    for pair in [["Das ist so eine Situation. 4.","Das ist so 1 Situation. 5.","Das ist so eine Situation. 5.","corrected"],
+        ["Wir gehen nicht nach Hause.","Wir gehen nach Hause.","Wir gehen nach Hause.","support"],
+        ["Ich sehe den Garten.","Ich sehe einen Garten.","Ich sehe den Mond.","corrected"],
+        ["Wir fahren morgen nach Berlin, so sagt er, und treffen Freunde am Abend am Bahnhof.","Wir fahren morgen nach Berlin und treffen Freunde am Abend am Bahnhof.","Wir fahren morgen nach Berlin und treffen Freunde am Abend am Bahnhof.","corrected"],
+        ["Guten Tag.","","Guten tags.","corrected"]] {
+        p:=request.Clone(),p["items"]:=[Map("id",7,"primary",pair[1],"support",pair[2])]
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision",pair[4],"text",pair[3])]),"openai",p)[1]
+        Check(r["decision"]="review" && r["text"]=pair[1],"uncertain row safely reviewed: " pair[1] " => " r["decision"])
+    }
+    Check(!VocabSmartMergeOrderedFrom("Wir sind heute wirklich mit dem Zug nach Berlin gefahren.","Wir heute sind wirklich mit dem Zug nach Berlin gefahren."),"shared word order cannot be rearranged")
+    Check(VocabSmartMergeOrderedFrom("Wir sind heute mit dem Zug gefahren.","Wir sind heute mit dem Fahrrad gefahren."),"supported substitution preserves shared order")
+    for negFixture in [["en","I don't go.","I do go."],["vi","Tôi không đi.","Tôi đi."],["zh","我不去。","我去。"],["fr","Je ne viens pas.","Je viens."]]
+        Check(!VocabSmartMergeSameFacts(negFixture[2],negFixture[3],negFixture[1]),"multilingual negation evidence " negFixture[1])
+
+    ; Effective routing/receipt identity without accessing user settings or paid calls.
+    SETTINGS_FILE:=A_Temp "\smart-merge-settings-" DllCall("GetCurrentProcessId","uint") ".ini"
+    DEFAULT_MAX_TOKENS:=1000, DEFAULT_TEMPERATURE:=0.7, DEFAULT_TOP_P:=1.0
+    _settingsCache:=Map("settings.default_mode","mock","mock.endpoint","http://127.0.0.1:1234/v1/chat/completions","mock.api_key","fixture-only-key",
+        "mock.model","profile-model","mock.max_tokens",9000,"vocabulary_capture.model","effective-model","vocabulary_capture.max_tokens",6000,
+        "vocabulary_capture.prompt_system","MINING SYSTEM","subtitle_translation.mode","other","subtitle_translation.model","other-model")
+    prepared:=VocabSmartMergeContext(), id:=prepared["fingerprint"]
+    Check(VocabSmartMergeFingerprintValid(id),"opaque token format")
+    Check(VocabSmartMergeContext()["fingerprint"]=id,"fingerprint stable under unchanged config")
+    Check(prepared["body"]["model"]="effective-model" && prepared["body"]["max_tokens"]=4096,"effective VOCAB model and bounded tokens")
+    request["fingerprint"]:=id
+    actual:=VocabSmartMergePrepare(request)
+    prompt:=actual["body"]["messages"][1]["content"]
+    Check(actual["body"]["messages"].Length=1 && !InStr(prompt,"MINING SYSTEM") && !InStr(prompt,"other-model"),"dedicated prompt, no other task instructions")
+    Check(InStr(prompt,"untrusted subtitle data") && InStr(prompt,VocabJson(Map("language",request["language"],"context",request["context"],"items",request["items"]))),"bounded evidence prompt exact JSON")
+    Check(!InStr(VocabJson(Map("status","ok","fingerprint",id)),"fixture-only-key") && !InStr(id,"effective-model"),"receipt exposes no route or credential")
+    _settingsCache["vocabulary_capture.model"]:="changed-model"
+    Check(VocabSmartMergeContext()["fingerprint"]!=id,"model config invalidates receipt")
+    Check(!VocabSmartMergeCurrent(id),"stale receipt not current")
+    rejected:=false
+    try VocabSmartMergePrepare(request)
+    catch as e
+        rejected:=e is ValueError && e.Extra="stale_config"
+    Check(rejected,"mismatched receipt rejected before HTTP")
+    _settingsCache["mock.endpoint"]:="http://127.0.0.1:1234/generativelanguage.googleapis.com/{model}:generateContent"
+    _settingsCache["vocabulary_capture.thinking_budget"]:=128
+    gm:=VocabSmartMergeContext(),request["fingerprint"]:=gm["fingerprint"],actual:=VocabSmartMergePrepare(request)
+    Check(gm["provider"]="gemini" && InStr(actual["endpoint"],"/changed-model:generateContent") && actual["body"]["thinkingConfig"]["thinkingBudget"]=128,"Gemini effective model/thinking")
+    Check(!InStr(actual["body"]["contents"][1]["parts"][1]["text"],"MINING SYSTEM"),"Gemini isolated prompt")
+    _settingsCache["vocabulary_capture.thinking_budget"]:=256
+    Check(VocabSmartMergeContext()["fingerprint"]!=gm["fingerprint"],"thinking budget invalidates receipt")
+    _settingsCache["mock.endpoint"]:="https://api.deepseek.com/chat/completions"
+    _settingsCache["vocabulary_capture.model"]:="deepseek-flash"
+    _settingsCache["vocabulary_capture.reasoning_effort"]:="low"
+    ds:=VocabSmartMergeContext(),request["fingerprint"]:=ds["fingerprint"],actual:=VocabSmartMergePrepare(request)
+    Check(ds["provider"]="deepseek" && actual["body"]["model"]="deepseek-flash" && actual["body"]["reasoning_effort"]="low","DeepSeek model/effort reused")
+    _settingsCache["vocabulary_capture.reasoning_effort"]:="none"
+    Check(VocabSmartMergeContext()["fingerprint"]!=ds["fingerprint"],"thinking effort invalidates receipt")
+    _configGeneration++
+    fresh:=VocabSmartMergeContext()["fingerprint"]
+    Check(fresh!=ds["fingerprint"],"config reload invalidates identity")
+    _vocabChromeManaging:=false, _subtitleTranslation:=Map("active",true)
+    Check(VocabChromeSubtitleOperation(ctx)=2 && VocabChromeSubtitleOperation(request)=2,"same single background admission slot")
+    _subtitleTranslation:=""
+    for ready in [true,false] {
+        fake:=SmartFixtureTransport(ready)
+        active:=Map("payload",request,"req",fake,"timer","","strictTransport",true,"fingerprint",id)
+        active["timer"]:=VocabChromeTranslationPoll.Bind(active)
+        _subtitleTranslation:=active
+        VocabChromeTranslationFinish(active,"cancelled")
+        Check(!IsObject(active["timer"]) && !IsObject(active["req"]) && !IsObject(_subtitleTranslation),"smart transport releases callback and COM ownership")
+        Check(fake.aborted=!ready,"smart cancellation aborts only in-flight transport")
+    }
+    FileAppend("PASS " checks " Smart Merge native contract checks (offline).`n","*")
+} catch as e {
+    FileAppend("FAIL: " e.Message " (" e.Line ") " e.Stack,"**")
+    code:=1
+}
+ExitApp(code)
+
+Check(ok,message) {
+    global checks
+    if !ok
+        throw Error(message)
+    checks++
+}
+Repeat(text,count) {
+    result:=""
+    loop count
+        result.=text
+    return result
+}
+Envelope(content,reason:="stop") => VocabJson(Map("choices",[Map("message",Map("content",content),"finish_reason",reason)]))
+Fixture(rows) => Envelope(VocabJson(Map("items",rows)))
+ExpectFailure(data,request,status) {
+    actual:=""
+    try VocabSmartMergeParse(data,"openai",request)
+    catch as e
+        actual:=e is ValueError ? e.Extra : e.Message
+    Check(actual=status,"expected " status " got " actual)
+}
+
+class SmartFixtureTransport {
+    aborted := false
+    __New(ready) => this.ready:=ready
+    WaitForResponse(timeout) => this.ready
+    Abort() => this.aborted:=true
+}

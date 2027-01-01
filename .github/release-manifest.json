@@ -27,6 +27,7 @@
     "res/wait-2.ani",
     "lib/VocabularyChromeBridge.ahk",
     "lib/SubtitleTranslation.ahk",
+    "lib/SubtitleSmartMerge.ahk",
     "chrome-bridge/NativeHost.cs",
     "chrome-bridge/README.md"
   ],
