@@ -142,9 +142,9 @@ VocabNfc(text) {
     size := DllCall("Normaliz\NormalizeString","int",1,"str",text,"int",StrLen(text),"ptr",0,"int",0,"int")
     if size<=0
         return text
-    buffer := Buffer(size*2,0)
-    size := DllCall("Normaliz\NormalizeString","int",1,"str",text,"int",StrLen(text),"ptr",buffer,"int",size,"int")
-    return size>0 ? StrGet(buffer,size,"UTF-16") : text
+    normalizedBuffer := Buffer(size*2,0)
+    size := DllCall("Normaliz\NormalizeString","int",1,"str",text,"int",StrLen(text),"ptr",normalizedBuffer,"int",size,"int")
+    return size>0 ? StrGet(normalizedBuffer,size,"UTF-16") : text
 }
 
 VocabModelClassify(profiles, normalized, minimum) {
