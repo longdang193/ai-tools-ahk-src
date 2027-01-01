@@ -118,9 +118,11 @@ UIThemeRefresh() {
     _uiThemePalette := UIThemeColors(next)
     for hwnd in _uiThemeWindows.Clone() {
         g := GuiFromHwnd(hwnd)
-        if !IsObject(g) || !g.HasOwnProp("_aiTheme")
-            _uiThemeWindows.Delete(hwnd)
-        else UIThemeApply(g)
+        if !IsObject(g) || !g.HasOwnProp("_aiTheme") {
+            ; A window can disappear while another native control repaints.
+            ; Deletion is idempotent even if a nested refresh pruned it.
+            try _uiThemeWindows.Delete(hwnd)
+        } else UIThemeApply(g)
     }
 }
 
@@ -180,12 +182,16 @@ UIThemeApply(g, primary := unset) {
         for _, ctrl in primary
             g._aiTheme[ctrl.Hwnd] := true
     }
-    ; Clean up destroyed windows even if a platform never forwards its
-    ; WM_NCDESTROY message to AutoHotkey.
-    for hwnd in _uiThemeWindows.Clone()
-        if !IsObject(GuiFromHwnd(hwnd))
-            _uiThemeWindows.Delete(hwnd)
-    _uiThemeWindows[g.Hwnd] := true
+    ; Prune when registering a new window, not for each existing window
+    ; during a theme refresh. HWNDs are non-owning, so destroyed dialogs
+    ; are not kept alive and stale registrations stay bounded.
+    if !_uiThemeWindows.Has(g.Hwnd) {
+        for hwnd in _uiThemeWindows.Clone()
+            if !IsObject(GuiFromHwnd(hwnd)) {
+                try _uiThemeWindows.Delete(hwnd)
+            }
+        _uiThemeWindows[g.Hwnd] := true
+    }
     g.BackColor := contrast ? "Default" : Format("{:06X}", p["window"])
     UIThemeNativeTitle(g.Hwnd, dark, contrast)
     for _, ctrl in g {
