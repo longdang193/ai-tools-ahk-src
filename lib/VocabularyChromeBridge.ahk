@@ -1,3 +1,5 @@
+#Include %A_LineFile%\..\Appearance.ahk
+
 global _vocabChromeBridge := ""
 global _vocabChromeManaging := false
 global _vocabChromeTranslator := "", _vocabChromeTranslationCancel := ""

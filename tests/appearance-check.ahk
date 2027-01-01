@@ -18,6 +18,7 @@ DEBUG_LOG_FILE := SETTINGS_FILE ".log"
 SplitPath(SETTINGS_FILE,, &folder)
 DirCreate(folder)
 checks := 0, exitCode := 0, g := "", testGui := ""
+OnError(ReportUnhandled)
 try {
     Check("missing or malformed preference defaults to system", UIThemeNormalize("unknown"), "system")
     Check("normalize choice", UIThemeNormalize(" Dark "), "dark")
@@ -35,8 +36,11 @@ try {
     Check("saved theme preference", _vocabState["appearance"], "dark")
     UIThemeUsePreferenceLoader(() => VocabEnsureState()["appearance"])
     Check("lazy persisted application preference", UIThemeMode(), "dark")
+    FileAppend("Building dark window`n","*")
     _vocabWindow := VocabBuildWindow(), w := _vocabWindow, g := w["gui"]
+    FileAppend("Showing dark window`n","*")
     g.Show("NA w710 h730")
+    FileAppend("Dark window shown`n","*")
     sentence := "Ich kämpfe mit etwas."
     w["source"].Value := sentence
     w["request"].Value := "kämpfen"
@@ -132,5 +136,11 @@ Check(label, actual, expected) {
     if actual != expected
         throw Error(label ": expected " expected ", got " actual)
     checks++
+    FileAppend("PASS " label "`n","*")
 }
 GuiResources(kind) => DllCall("GetGuiResources","ptr",DllCall("GetCurrentProcess","ptr"),"uint",kind,"uint")
+
+ReportUnhandled(err, mode) {
+    FileAppend("Unhandled appearance fixture error: " err.Message "`n" err.Stack "`n","**")
+    ExitApp 1
+}
