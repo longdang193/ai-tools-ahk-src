@@ -80,8 +80,8 @@ try {
     ; Verify the actual push-button custom draw operation renders the palette
     ; to a native HDC without replacing native button style or its Click event.
     testGui := Gui(,"Appearance fixture"), button := testGui.AddButton("w140 h35 Default","Generate")
-    clicks := 0
-    button.OnEvent("Click",(*) => clicks++)
+    global appearanceClicks := 0
+    button.OnEvent("Click",CountAppearanceClick)
     style := DllCall("GetWindowLongW","ptr",button.Hwnd,"int",-16,"uint")
     UIThemeApply(testGui,[button]), testGui.Show()
     Check("native button style preserved",DllCall("GetWindowLongW","ptr",button.Hwnd,"int",-16,"uint"),style)
@@ -94,7 +94,9 @@ try {
             stage := A_PtrSize=8?24:12, hdcOffset := A_PtrSize=8?32:16, rcOffset := A_PtrSize=8?40:20
             NumPut("UInt",1,nm,stage),NumPut("Ptr",dc,nm,hdcOffset)
             NumPut("Int",140,nm,rcOffset+8),NumPut("Int",35,nm,rcOffset+12)
-            Check("custom draw consumes only paint",UIThemeButtonDraw(button,nm.Ptr),4)
+            id := DllCall("GetDlgCtrlID","ptr",button.Hwnd,"int")
+            NumPut("Ptr",button.Hwnd,nm,0),NumPut("UPtr",id,nm,A_PtrSize),NumPut("Int",-12,nm,2*A_PtrSize)
+            Check("native custom draw notification reaches palette",SendMessage(0x4E,id,nm.Ptr,testGui.Hwnd),4)
             Check("rendered primary pixel",DllCall("gdi32\GetPixel","ptr",dc,"int",4,"int",4,"uint"),UIThemeRgb(UIThemeColors("dark")["primary"]))
             button.Enabled := false
             UIThemeButtonDraw(button,nm.Ptr)
@@ -106,7 +108,7 @@ try {
         }
     }
     SendMessage(0xF5,0,0,button.Hwnd),Sleep(50) ; BM_CLICK
-    Check("native Click event still works",clicks,1)
+    Check("native Click event still works",appearanceClicks,1)
     ; Warm both palettes, then repeatedly change theme and destroy modal GUIs.
     UIThemeSetMode("light"),UIThemeSetMode("dark"),Sleep(50)
     before := GuiResources(0)
@@ -143,4 +145,9 @@ GuiResources(kind) => DllCall("GetGuiResources","ptr",DllCall("GetCurrentProcess
 ReportUnhandled(err, mode) {
     FileAppend("Unhandled appearance fixture error: " err.Message "`n" err.Stack "`n","**")
     ExitApp 1
+}
+
+CountAppearanceClick(*) {
+    global appearanceClicks
+    appearanceClicks++
 }
