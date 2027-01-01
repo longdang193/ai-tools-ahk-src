@@ -76,6 +76,23 @@ try {
     CheckRejected("lost paragraph separator", "Das ist gut.`nDas ist richtig.", "Das ist gut. Das ist richtig.")
     CheckRejected("wholesale short rewrite", "Hallo.", "Tschüss.")
     Check("tiny typo in short text may be reviewed", Parse("Gutn!", "Guten!")["review"], true)
+    exact := "In so 1 Situation, in der Du wieder Luft kriegen willst, stell es auf 4, dann geht's dir schnell wieder gut."
+    exactFixed := StrReplace(exact,"so 1 Situation","so einer Situation")
+    Check("exact article repair accepted for review",Parse(exact,exactFixed)["review"],true)
+    Check("exact candidate preserves setting 4",Parse(exact,exactFixed)["corrected"],exactFixed)
+    Check("so einem article requires review",Parse("In so 1 Fall geht das.","In so einem Fall geht das.")["review"],true)
+    Check("so eine article requires review",Parse("So 1 Idee ist gut.","So eine Idee ist gut.")["review"],true)
+    CheckRejected("no arbitrary 1 article conversion", "Stell es auf 1 Gerät.", "Stell es auf ein Gerät.")
+    Check("a factual 1 cannot migrate into a contextual article",VocabCorrectionPreservesContent("Stell es auf 1. So gut wird die Lage.","Stell es auf. So ein Gut wird die Lage.","German"),false)
+    Check("a contextual article cannot migrate into a factual 1",VocabCorrectionPreservesContent("So ein Gut. Stell es auf.","So gut. Stell es auf 1.","German"),false)
+    CheckRejected("not a standalone so", "Sowieso 1 Situation.", "Sowieso eine Situation.")
+    CheckRejected("do not delete contextual one",exact,StrReplace(exact,"so 1 ","so "))
+    CheckRejected("changed setting 4 blocked",exact,StrReplace(exactFixed,"auf 4","auf 5"))
+    CheckRejected("spelled-out setting not implicitly normalized",exact,StrReplace(exactFixed,"auf 4","auf vier"))
+    CheckRejected("decimal remains factual", "So 1,5 Liter brauchen wir.","So einen Liter brauchen wir.")
+    CheckRejected("multiple numbers are not article-normed", "So 12 Freunde hat er.","So einen Freund hat er.")
+    CheckRejected("lost subordinate clause", "Wir fahren morgen nach Berlin, so sagt er, und treffen Freunde am Abend am Bahnhof.", "Wir fahren morgen nach Berlin und treffen Freunde am Abend am Bahnhof.")
+    Check("punctuation-only comma correction reviewed",Parse("Das ist, gut.","Das ist gut.")["review"],true)
 
     VocabShow(Map("sentence",raw,"selected","speziellen","verified",true), false, true, false)
     w := _vocabWindow
@@ -146,10 +163,147 @@ try {
     VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","wrong_number"))
     before := Stats()["ai"]
     VocabGenerate(false)
-    WaitSettled()
-    Check("changed number never reaches mining", Stats()["ai"], before+1)
+    WaitModal("Vocabulary Capture - Proofreading unavailable")
+    Check("changed number never reaches mining before recovery", Stats()["ai"], before+1)
     Check("invalid correction no results", w["rows"].Length, 0)
-    Check("invalid correction explains rejection", InStr(w["status"].Text,"changed numbers") > 0, true)
+    Check("invalid correction explains rejection", InStr(ModalText(_vocabModal),"changed numbers") > 0, true)
+    Check("rejected correction cannot be approved", HasButton(_vocabModal,"Use corrected text"), false)
+    ClickButton(_vocabModal,"Use original text"),WaitSettled()
+    Check("explicit original recovery mines unchanged facts",Stats()["lastMine"]["source"],"Sie hat 12 Freunde.")
+    Check("recovered result shown",w["rows"][1]["example"],"Sie hat 12 Freunde.")
+    Check("recovery disclosure in status",InStr(w["status"].Text,"proofreading skipped")>0,true)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",""))
+
+    ; Exact user sentence uses the manually requested expression, not a
+    ; regenerated or invented replacement, and all factual numbers stay intact.
+    VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+    before:=Stats()["ai"], correctionsBefore:=Stats()["corrections"]
+    Check("exact expression prefilled",w["request"].Value,"kriegen")
+    VocabGenerate(true),WaitModal("Vocabulary Capture - Review sentence correction")
+    Check("review before exact sentence mining",Stats()["ai"],before+1)
+    Check("candidate shown with exact setting preserved",InStr(ModalText(_vocabModal),exactFixed)>0,true)
+    ClickButton(_vocabModal,"Use corrected text"),WaitSettled()
+    Check("exact proposal mined after review",Stats()["lastMine"]["source"],exactFixed)
+    Check("manual expression retained",Stats()["lastMine"]["requested"],"kriegen")
+    Check("manual entry returned",w["rows"][1]["expression"],"kriegen")
+    Check("exact original still editable",w["source"].Value,exact)
+    VocabGenerate(true,true),WaitSettled()
+    Check("approved article correction not repeated",Stats()["corrections"],correctionsBefore+1)
+
+    VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","wrong_setting_number"))
+    before:=Stats()["ai"], correctionsBefore:=Stats()["corrections"]
+    VocabGenerate(true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+    Check("setting change blocked before mine",Stats()["ai"],before+1)
+    Check("unsafe setting correction not shown as acceptable",HasButton(_vocabModal,"Use corrected text"),false)
+    Check("all safe recovery actions shown",HasButton(_vocabModal,"Use original text") && HasButton(_vocabModal,"Edit original") && HasButton(_vocabModal,"Retry proofreading"),true)
+    ClickButton(_vocabModal,"Use original text"),WaitSettled()
+    Check("fallback uses exact original including 4",Stats()["lastMine"]["source"],exact)
+    Check("fallback manual expression retained",Stats()["lastMine"]["requested"],"kriegen")
+    Check("fallback example unchanged",w["rows"][1]["example"],exact)
+    VocabGenerate(true,true),WaitSettled()
+    Check("original decision reused even on regeneration",Stats()["corrections"],correctionsBefore+1)
+
+    ; Full underlying error is accessible in a selectable native multiline
+    ; control. The status details button is kept beside the existing status
+    ; line at compact, normal, and large window widths.
+    for dims in [[640,585],[710,730],[900,820]] {
+        VocabApplyLayout(w,dims[1],dims[2])
+        w["statusDetails"].GetPos(&bx,&by,&bw,&bh)
+        w["status"].GetPos(&sx,&sy,&sw,&sh)
+        w["list"].GetPos(,&ly)
+        Check("status details fits " dims[1],bx+bw<=dims[1] && by+bh<=ly && bx>=sx+sw,true)
+    }
+    ; Native GDI measures the chosen font at common DPI scales independently
+    ; of this runner's actual monitor, without changing user display settings.
+    for dpi in [96,120,144,192] {
+        labelRect:=FontMeasurement("Details...",dpi,72,false)
+        Check("details label fits scaled button " dpi,labelRect[1]<=Round(72*dpi/96),true)
+        reasonRect:=FontMeasurement("The AI proposed changed numbers, negation, or missing sentence boundaries. Edit the original or turn off auto-fix.",dpi,520,true)
+        Check("normal full error fits scaled detail editor " dpi,reasonRect[2]<=Round(148*dpi/96),true)
+    }
+    w["status"].Text:="A deliberately long diagnostic status: The AI proposed changed numbers, negation, or missing sentence boundaries. Edit the original or turn off auto-fix. This last phrase must remain accessible."
+    ClickControl(w["statusDetails"]),WaitModal("Vocabulary Capture - Status details")
+    Check("details exposes complete status",InStr(ModalText(_vocabModal),"This last phrase must remain accessible.")>0,true)
+    Check("details retains original proofreading failure",InStr(ModalText(_vocabModal),"The AI proposed changed numbers.")>0,true)
+    Check("details is selectable read-only wrapping",ModalHasReadOnlyEdit(_vocabModal),true)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",""))
+    ClickButton(_vocabModal,"Retry proofreading"),WaitModal("Vocabulary Capture - Review sentence correction")
+    Check("explicit details retry performs exactly one proofreading",Stats()["corrections"],correctionsBefore+2)
+    ClickButton(_vocabModal,"Use corrected text"),WaitSettled()
+    Check("explicit retry repairs original and keeps 4",Stats()["lastMine"]["source"],exactFixed)
+
+    ; Transport failures and malformed provider content never launch a second
+    ; request until the user picks a recovery action. A cancelled review is
+    ; reusable without repeating the paid proofreading request.
+    for mode in ["http_error","invalid_json","invalid_structure","bad_inner","truncated"] {
+        VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+        VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",mode))
+        before:=Stats()["ai"], correctionsBefore:=Stats()["corrections"]
+        VocabGenerate(true,true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+        Check("provider failure stops until choice " mode,Stats()["ai"],before+1)
+        Check("provider failure has visible explanation " mode,StrLen(w["preparedSource"]["failure"])>0,true)
+        if mode="http_error"
+            Check("HTTP status preserved",InStr(ModalText(_vocabModal),"503")>0,true)
+        ClickButton(_vocabModal,"Cancel"),WaitSettled()
+        Check("cancel failure sends no mine " mode,Stats()["ai"],before+1)
+        VocabGenerate(true,true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+        Check("reopen failure not reproofed " mode,Stats()["corrections"],correctionsBefore+1)
+        ClickButton(_vocabModal,"Use original text"),WaitSettled()
+        Check("original recovery after provider failure " mode,Stats()["lastMine"]["source"],exact)
+    }
+    VocabAnkiRequest(endpoint,"testSetMineMode",Map("mode","http_error"))
+    correctionsBefore:=Stats()["corrections"]
+    VocabGenerate(true,true),WaitSettled()
+    Check("mining failure status retained",InStr(w["status"].Text,"503")>0,true)
+    Check("mining failure retained original decision",w["preparedSource"]["corrected"],exact)
+    VocabAnkiRequest(endpoint,"testSetMineMode",Map("mode",""))
+    VocabGenerate(true,true),WaitSettled()
+    Check("retry mining does not repeat failed proofreading",Stats()["corrections"],correctionsBefore)
+    Check("retry mining recovers exact source",w["rows"][1]["example"],exact)
+
+    ; Direct retry in recovery uses original job intent and no new capture.
+    VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","wrong_setting_number"))
+    before:=Stats()["ai"]
+    VocabGenerate(true,true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",""))
+    ClickButton(_vocabModal,"Retry proofreading"),WaitModal("Vocabulary Capture - Review sentence correction")
+    Check("direct retry only performs one extra correction",Stats()["ai"],before+2)
+    ClickButton(_vocabModal,"Use corrected text"),WaitSettled()
+    Check("direct retry retains requested expression",Stats()["lastMine"]["requested"],"kriegen")
+
+    ; Editing does not auto-submit, and the changed text invalidates recovery.
+    VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","wrong_setting_number"))
+    before:=Stats()["ai"]
+    VocabGenerate(true,true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+    ClickButton(_vocabModal,"Edit original"),WaitSettled()
+    Check("edit recovery does not submit",Stats()["ai"],before+1)
+    w["source"].Value:=exactFixed,VocabInvalidateSource()
+    Check("manual edit discards stale failure",IsObject(w["preparedSource"]),false)
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",""))
+    VocabGenerate(true,true),WaitSettled()
+    Check("edited source mined exactly",Stats()["lastMine"]["source"],exactFixed)
+
+    ; Configuration failure is recovered without an unrelated MsgBox or
+    ; request to the server. Source changes during late failures are ignored.
+    VocabShow(Map("sentence",exact,"selected","kriegen","prefill",true,"verified",true),false,true,false)
+    IniWrite("default_api_key",SETTINGS_FILE,"settings","default_api_key"),ReloadSettingsCache()
+    before:=Stats()["ai"]
+    VocabGenerate(true,true),WaitModal("Vocabulary Capture - Proofreading unavailable")
+    Check("missing key causes no AI call",Stats()["ai"],before)
+    Check("missing key precise reason",InStr(ModalText(_vocabModal),"API key")>0,true)
+    ClickButton(_vocabModal,"Cancel"),WaitSettled()
+    IniWrite("test-only-key",SETTINGS_FILE,"settings","default_api_key"),ReloadSettingsCache()
+    VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","delayed_http_error"))
+    before:=Stats()["ai"]
+    VocabGenerate(true,true),Sleep(150)
+    w["source"].Value:="Ein anderer Text.",VocabInvalidateSource()
+    WaitSettled()
+    Check("late failed request does not reopen stale review",IsObject(_vocabModal),false)
+    Check("late failure no stale prepared source",IsObject(w["preparedSource"]),false)
+    Check("late failure no mining",Stats()["ai"],before+1)
     VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode",""))
     VocabShow(Map("sentence",raw,"selected","Freunde","verified",true), false, true, false)
     VocabAnkiRequest(endpoint,"testSetCorrectionMode",Map("mode","delayed"))
@@ -257,4 +411,70 @@ SavePreference(enabled) {
     _vocabWindow["gui"].Opt("+Disabled")
     VocabSaveSettings(data,state)
     Check("settings saved and closed", IsObject(_vocabModal), false)
+}
+
+
+WaitModal(title) {
+    global _running,_vocabModal,_vocabWindow
+    start:=A_TickCount
+    loop {
+        if !_running && IsObject(_vocabModal) && WinGetTitle("ahk_id " _vocabModal.Hwnd)=title
+            return
+        if A_TickCount-start>10000
+            throw Error("Modal timed out: " title " - " _vocabWindow["status"].Text)
+        Sleep(20)
+    }
+}
+HasButton(g,label) {
+    for control in g {
+        if control.Type="Button" && control.Text=label
+            return true
+    }
+    return false
+}
+ClickButton(g,label) {
+    for control in g {
+        if control.Type="Button" && control.Text=label {
+            ClickControl(control)
+            return
+        }
+    }
+    throw Error("Missing native button: " label)
+}
+ClickControl(control) => PostMessage(0xF5,0,0,control.Hwnd)
+ModalText(g) {
+    text:=""
+    for control in g {
+        if control.Type="Edit" || control.Type="Text"
+            text .= control.Text "`n"
+    }
+    return text
+}
+ModalHasReadOnlyEdit(g) {
+    for control in g {
+        if control.Type="Edit" {
+            style:=WinGetStyle("ahk_id " control.Hwnd)
+            if (style&0x800) && (style&0x4) && (style&0x200000) && !(style&0x100000)
+                return true
+        }
+    }
+    return false
+}
+
+
+FontMeasurement(text,dpi,logicalWidth,wrap) {
+    ; Segoe UI 10pt is the window's actual font. Use a memory DC to test
+    ; common 100%, 125%, 150%, and 200% render metrics without global changes.
+    dc:=DllCall("CreateCompatibleDC","ptr",0,"ptr")
+    font:=DllCall("CreateFontW","int",-Round(10*dpi/72),"int",0,"int",0,"int",0,"int",400,"uint",0,"uint",0,"uint",0,"uint",1,"uint",0,"uint",0,"uint",0,"uint",0,"str","Segoe UI","ptr")
+    old:=DllCall("SelectObject","ptr",dc,"ptr",font,"ptr"), rect:=Buffer(16,0)
+    NumPut("int",Round(logicalWidth*dpi/96),rect,8)
+    try {
+        DllCall("DrawTextW","ptr",dc,"str",text,"int",-1,"ptr",rect,"uint",wrap?0x410:0x420)
+        return [NumGet(rect,8,"int"),NumGet(rect,12,"int")]
+    } finally {
+        DllCall("SelectObject","ptr",dc,"ptr",old)
+        DllCall("DeleteObject","ptr",font)
+        DllCall("DeleteDC","ptr",dc)
+    }
 }

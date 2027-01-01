@@ -27,13 +27,32 @@ const server = http.createServer((req, res) => {
         if (context.mode === "correct_source") {
           stats.corrections++;
           stats.lastCorrection = context;
-          let corrected = context.source.replace("1 ihrer", "einer ihrer").replace("speziellem", "speziellen");
+          let corrected = context.source.replace("1 ihrer", "einer ihrer").replace("speziellem", "speziellen").replace("so 1 Situation", "so einer Situation");
           if (stats.correctionMode === "wrong_number") corrected = context.source.replace("12 Freunde", "13 Freunde");
           if (stats.correctionMode === "negation") corrected = context.source.replace("nicht ", "");
           if (stats.correctionMode === "delete_sentence") corrected = context.source.replace("Nein. ", "");
+          if (stats.correctionMode === "wrong_setting_number") corrected = corrected.replace("auf 4", "auf 5");
+          if (stats.correctionMode === "delete_clause") corrected = context.source.replace(", so sagt er,", ",");
+          if (stats.correctionMode === "http_error" || stats.correctionMode === "delayed_http_error") {
+            const fail = () => { if (!res.destroyed) { res.writeHead(503, {"Content-Type":"application/json"}); res.end(JSON.stringify({error:"temporary proofreading failure"})); } };
+            if (stats.correctionMode === "delayed_http_error") setTimeout(fail,1200); else fail();
+            return;
+          }
+          if (stats.correctionMode === "invalid_json") {res.writeHead(200,{"Content-Type":"application/json"});res.end("not JSON");return;}
+          if (stats.correctionMode === "invalid_structure") {res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({choices:[]}));return;}
+          if (stats.correctionMode === "bad_inner") { result = {choices:[{message:{content:"bad correction"},finish_reason:"stop"}]}; }
+          else if (stats.correctionMode === "truncated") {result = {choices:[{message:{content:JSON.stringify({corrected_sentence:corrected})},finish_reason:"length"}]};}
+          else
           result = {choices: [{message: {content: JSON.stringify({corrected_sentence: corrected})}, finish_reason: "stop"}]};
+        } else if (stats.mineMode === "http_error" && !context.mode) {
+          res.writeHead(503,{"Content-Type":"application/json"});res.end(JSON.stringify({error:"temporary mining failure"}));return;
         } else if (stats.mineMode === "invalid" && !context.mode) {
           result = {choices: [{message: {content: '{"entries":[]}'}, finish_reason: "stop"}]};
+        } else if (!context.mode && context.source.startsWith("In so ")) {
+          const words = [entry("kriegen", "to get", ["kriegen"]), entry("Luft kriegen", "to catch one's breath", ["Luft kriegen"])].map(e=>({...e,translation:"In that situation, when you want to get your breath back, set it to 4, then you will feel better."}));
+          result={choices:[{message:{content:JSON.stringify({entries:context.requested?[words[0]]:words})},finish_reason:"stop"}]};
+        } else if (!context.mode && context.source.startsWith("Sie hat ")) {
+          result={choices:[{message:{content:JSON.stringify({entries:[entry("Freund","friend",["Freunde"])]})},finish_reason:"stop"}]};
         } else if (!context.mode && context.source.startsWith("Das war nur ")) {
           const friends = [
             entry("speziell", "special", [context.source.includes("speziellem") ? "speziellem" : "speziellen"]),

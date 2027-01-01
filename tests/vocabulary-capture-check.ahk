@@ -630,7 +630,7 @@ TestAnki(action, params) {
 CheckVocabLayout(w, width, height) {
     VocabApplyLayout(w, width, height)
     for _, name in ["heading", "language", "modeButton", "settingsButton", "exportButton", "sourceLabel", "source",
-        "generate", "regenerate", "request", "enrich", "status", "list", "listSplitter", "exampleLabel", "newExample",
+        "generate", "regenerate", "request", "enrich", "status", "statusDetails", "list", "listSplitter", "exampleLabel", "newExample",
         "toggleExample", "example", "translationSplitter", "translationLabel", "translation", "add", "selectAll", "cancel", "close"] {
         w[name].GetPos(&x, &y, &cw, &ch)
         Check("control fits " name " at " width "x" height, x >= 0 && y >= 0 && cw > 0 && ch > 0 && x+cw <= width+1 && y+ch <= height+1, true)

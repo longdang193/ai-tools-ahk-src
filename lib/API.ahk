@@ -238,7 +238,7 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 APISerializeBody(body, imageRequest := false) => Jxon_dump(body, "", 1, !imageRequest)
 
 ;# Prepare and dispatch one asynchronous API request
-CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset, imagePayload := unset) {
+CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset, imagePayload := unset, failureHandler := unset) {
     global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
     prepareStart := A_TickCount
     try {
@@ -255,7 +255,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
+        APIReportFailure(IsSet(failureHandler) ? failureHandler : "", "AI provider configuration is invalid. Check settings.ini.", "Error: " e.Message "`n`nPlease check your settings.ini file.")
         return
     }
 
@@ -275,7 +275,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
+        APIReportFailure(IsSet(failureHandler) ? failureHandler : "", "API endpoint is not configured. Check settings.ini.", "Error: API endpoint not configured for mode '" mode "'.`n`nPlease check your settings.ini file.")
         return
     }
     if !IsValidSetting(apiKey, apiKeyFieldName) {
@@ -283,7 +283,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
             _requestMetrics["outcome"] := "configuration_error"
         }
-        MsgBox("Error: API key not configured.`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
+        APIReportFailure(IsSet(failureHandler) ? failureHandler : "", "API key is not configured. Check settings.ini.", "Error: API key not configured.`n`nPlease check your settings.ini file.")
         return
     }
 
@@ -296,7 +296,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
                 _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
                 _requestMetrics["outcome"] := "configuration_error"
             }
-            MsgBox("Error: " e.Message "`n`nPlease check your settings.ini file.", , GetMsgBoxErrorOption())
+            APIReportFailure(IsSet(failureHandler) ? failureHandler : "", "AI provider configuration is invalid. Check settings.ini.", "Error: " e.Message "`n`nPlease check your settings.ini file.")
             return
         }
     }
@@ -315,6 +315,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
         "mode", mode,
         "resultHandler", IsSet(resultHandler) ? resultHandler : "",
         "cancelHandler", IsSet(cancelHandler) ? cancelHandler : "",
+        "failureHandler", IsSet(failureHandler) ? failureHandler : "",
         "promptName", promptName,
         "input", input,
         "apiInput", input,
@@ -485,6 +486,19 @@ StopAPIRequestTimers(context) {
     context["retryCallback"] := ""
 }
 
+; Opt-in structured requests own their error UI and recovery. All other
+; callers keep the existing message boxes. Do not send provider bodies or
+; API keys to a failure callback.
+APIReportFailure(handler, reason, legacyMessage, options := unset) {
+    if IsObject(handler) {
+        try {
+            handler.Call(reason)
+            return
+        }
+    }
+    MsgBox(legacyMessage,,IsSet(options)?options:GetMsgBoxErrorOption())
+}
+
 CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRequest := false) {
     global _activeRequestContext, _requestMetrics, _running
     if (context["terminal"])
@@ -507,7 +521,7 @@ CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRe
         try {
             HandleResponse(data, context["mode"], context["promptName"], context["input"], context["provider"], context)
         } catch as e {
-            MsgBox "Response processing failed: " e.Message, , GetMsgBoxErrorOption()
+            APIReportFailure(context.Get("failureHandler", ""), "Response processing failed.", "Response processing failed: " e.Message)
             FinalizeRequest("processing_error")
         }
     } else {
@@ -520,7 +534,7 @@ CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRe
             ToolTip("Request cancelled.", , , 2)
             SetTimer(() => ToolTip(, , , 2), -GetTooltipClearDelayMs())
         } else {
-            MsgBox "Error: " errorMessage, , GetMsgBoxErrorOption()
+            APIReportFailure(context.Get("failureHandler", ""), errorMessage, "Error: " errorMessage)
             FinalizeRequest("error")
         }
     }
@@ -575,7 +589,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 _requestMetrics["parse_ms"] := A_TickCount - parseStart
             }
             LogDebug "Error: Failed to parse API response JSON: " e.Message
-            MsgBox "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message, , 16
+            APIReportFailure(IsObject(requestContext)?requestContext.Get("failureHandler", ""):"", "The provider returned invalid JSON.", "Error: Invalid response from API. Unable to parse JSON.`n`nParser: " e.Message, 16)
             return
         }
 
@@ -644,7 +658,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 _requestMetrics["parse_ms"] := A_TickCount - parseStart
             }
             LogDebug "Error: Failed to extract content from API response: " e.Message
-            MsgBox "Error: Invalid API response structure.`n`nDetails: " e.Message, , 16
+            APIReportFailure(IsObject(requestContext)?requestContext.Get("failureHandler", ""):"", "The provider returned an invalid or empty response structure.", "Error: Invalid API response structure.`n`nDetails: " e.Message, 16)
             return
         }
 
@@ -653,7 +667,7 @@ HandleResponse(data, mode, promptName, input, provider := "openai", requestConte
                 _requestMetrics["outcome"] := "empty_response"
                 _requestMetrics["parse_ms"] := A_TickCount - parseStart
             }
-            MsgBox "No text was generated. Consider modifying your input."
+            APIReportFailure(IsObject(requestContext)?requestContext.Get("failureHandler", ""):"", "The provider returned no generated text.", "No text was generated. Consider modifying your input.", 0)
             return
         }
 
