@@ -154,6 +154,8 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'corrected', 'Das ist nich richtig.'
             elif primary == 'Mein Lieblingsmesser.' and support:
                 decision, text = 'support', support
+            elif primary in ('Wir haben fünf Flaschen.', 'Wir gehen nicht nach Hause.') and support:
+                decision, text = 'review', primary
             elif primary == 'merge-invent':
                 decision, text = 'corrected', 'invented text not in either source'
             ident = item['id']
@@ -167,7 +169,8 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'primary', ''
             if not support and primary.startswith('legacy-empty-support'):
                 decision, text = 'support', ' \t'
-            if (primary.startswith('compact-long') or primary.startswith('spoken-fixture:')) and decision != 'corrected':
+            if (primary.startswith('compact-long') or primary.startswith('spoken-fixture:') or primary in (
+                'Mein Lieblingsmesser.', 'Ah, Nudeln, mein Lieblingsessen.', 'Wir haben fünf Flaschen.', 'Wir gehen nicht nach Hause.')) and decision != 'corrected':
                 result.append(dict(id=ident, decision=decision))
             else:
                 result.append(dict(id=ident, decision=decision, text=text))
@@ -454,13 +457,31 @@ SetTimer(VocabChromeStartup, -1)''', 1)
         print('PASS compact support preserves recognized spoken DE/EN signs, quantities, units, ordinals and negation; unrelated factual-safe lexical choice remains available')
         optional_items = [{'id':1,'primary':'Das ist klaer.','support':''},
                           {'id':2,'primary':'Das ist nicht richtig.','support':''},
-                          {'id':3,'primary':'Mein Lieblingsmesser.','support':'Ah, Nudeln, mein Lieblingsessen.'}]
-        optional_result,_ = native_payload(merge_request(fingerprint,optional_items))
+                          {'id':3,'primary':'Mein Lieblingsmesser.','support':'Ah, Nudeln, mein Lieblingsessen.'},
+                          {'id':4,'primary':'Ah, Nudeln, mein Lieblingsessen.','support':'Mein Lieblingsmesser.'},
+                          {'id':5,'primary':'Wir haben fünf Flaschen.','support':'Wir haben sechs Flaschen.'},
+                          {'id':6,'primary':'Wir gehen nicht nach Hause.','support':'Wir gehen nach Hause.'}]
+        context = 'Agreed nearby dialogue: Was gibt es heute zu essen?'
+        optional_result,_ = native_payload(merge_request(fingerprint,optional_items,context=context))
         assert optional_result == {'status':'ok','fingerprint':fingerprint,'items':[
             {'id':1,'decision':'corrected','text':'Das ist klar.'},
             {'id':2,'decision':'review','text':'Das ist nicht richtig.'},
-            {'id':3,'decision':'support','text':'Ah, Nudeln, mein Lieblingsessen.'}]}, optional_result
-        print('PASS native single-track optional typo proposal, protected negation and exact alternative source')
+            {'id':3,'decision':'support','text':'Ah, Nudeln, mein Lieblingsessen.'},
+            {'id':4,'decision':'primary','text':'Ah, Nudeln, mein Lieblingsessen.'},
+            {'id':5,'decision':'review','text':'Wir haben fünf Flaschen.'},
+            {'id':6,'decision':'review','text':'Wir gehen nicht nach Hause.'}]}, optional_result
+        # Observe the actual prompt and input JSON reaching each loopback
+        # provider. The fixture decisions are not evidence of model accuracy.
+        _,body,actual = calls[-1]
+        prompt = body['contents'][0]['parts'][0]['text'] if actualGemini else body['messages'][-1]['content']
+        instructions,data = prompt.rsplit('\n',1)
+        assert actual == json.loads(data) == {'language':'de','context':context,'items':optional_items}
+        assert 'Primary and support are identifiers, neither inherently authoritative' in instructions
+        assert 'Compare the candidates symmetrically' in instructions and 'Prefer primary verbatim if understandable' not in instructions
+        assert 'candidate alone is not proof' in instructions and 'speech-recognition confusion' in instructions
+        assert 'For two present candidates, choose primary, support, or review only' in instructions
+        assert 'negation or meaning are unresolved, choose review' in instructions and 'optional unverified proposal' in instructions
+        print('PASS actual impartial prompt, compact exact alternatives in both roles, abstention and single-track optional typo proposal')
         if not independent:
             for marker in ('expired-before-start','expired-before-send'):
                 for payload in ({'type':'translate','source':'de','target':'en','texts':[marker]},
