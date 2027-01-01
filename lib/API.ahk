@@ -203,6 +203,19 @@ GetBodyGemini(mode, promptName, prompt, input, promptEnd, modelOverride := unset
     return body
 }
 
+; Only explicit image consumers add multimodal content to the existing body.
+APIAttachImage(body, provider, image) {
+    if !(image is Map) || image.Get("mime", "") != "image/png" || Type(image.Get("data", 0)) != "String"
+        || StrLen(image["data"]) < 12 || StrLen(image["data"]) > 11184812
+        throw Error("Invalid or oversized image payload.")
+    if provider = "gemini" {
+        body["contents"][1]["parts"].Push(Map("inline_data",Map("mime_type",image["mime"],"data",image["data"])))
+    } else {
+        messages := body["messages"], user := messages[messages.Length]
+        user["content"] := [Map("type","text","text",user["content"]), Map("type","image_url","image_url",Map("url","data:" image["mime"] ";base64," image["data"]))]
+    }
+}
+
 ValidateProviderNumber(value, name, minimum, maximum, fallback) {
     if (value == "")
         return fallback
@@ -220,13 +233,18 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 }
 
 ;# Prepare and dispatch one asynchronous API request
-CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset) {
+CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, outputSource := unset, targetContext := unset, resultHandler := unset, cancelHandler := unset, imagePayload := unset) {
     global _activeRequestContext, _requestMetrics, _activeWin, _activeTargetContext, _displayResponse, _startTime
     prepareStart := A_TickCount
     try {
         endpoint := GetSetting(mode, "endpoint")
         provider := DetectProvider(endpoint)
-        body := provider == "gemini" ? GetBodyGemini(mode, promptName, prompt, input, promptEnd) : GetBody(mode, promptName, prompt, input, promptEnd)
+        if IsSet(imagePayload) {
+            model := imagePayload["model"]
+            body := provider = "gemini" ? GetBodyGemini(mode,promptName,prompt,input,promptEnd,model) : GetBody(mode,promptName,prompt,input,promptEnd,model)
+            APIAttachImage(body,provider,imagePayload)
+        } else
+            body := provider == "gemini" ? GetBodyGemini(mode, promptName, prompt, input, promptEnd) : GetBody(mode, promptName, prompt, input, promptEnd)
     } catch as e {
         if IsObject(_requestMetrics) {
             _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
@@ -267,7 +285,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
     apiEndpoint := endpoint
     if (provider == "gemini") {
         resolvedParams := GetBodyParams(mode, promptName)
-        try apiEndpoint := ResolveProviderEndpoint(endpoint, provider, resolvedParams["model"])
+        try apiEndpoint := ResolveProviderEndpoint(endpoint, provider, IsSet(imagePayload) ? imagePayload["model"] : resolvedParams["model"])
         catch as e {
             if IsObject(_requestMetrics) {
                 _requestMetrics["prepare_ms"] := A_TickCount - prepareStart
@@ -309,6 +327,7 @@ CallAPI(mode, promptName, prompt, input, promptEnd, originalSource := unset, out
         "endpoint", apiEndpoint,
         "apiKey", apiKey,
         "bodyJson", bodyJson,
+        "imageRequest", IsSet(imagePayload),
         "timeout", timeout,
         "connectTimeout", connectTimeout,
         "sendTimeout", sendTimeout,
@@ -385,6 +404,10 @@ PollAPIRequest(context) {
             return
         status := req.status
         data := req.responseText
+        if context.Get("imageRequest", false) && StrLen(data) > 400000 {
+            CompleteAPIRequest(context, "Image response exceeded the size limit.")
+            return
+        }
         if ShouldRetryHttpStatus(status) {
             retryAfter := 0
             try retryAfter := ParseRetryAfter(req.getResponseHeader("Retry-After"))
@@ -392,7 +415,14 @@ PollAPIRequest(context) {
         } else if (status >= 200 && status < 300) {
             CompleteAPIRequest(context, "", data, status)
         } else {
-            CompleteAPIRequest(context, "API request failed with HTTP status " status ".")
+            errorMessage := "API request failed with HTTP status " status "."
+            if context.Get("imageRequest",false) {
+                if status=400 || status=415 || status=422
+                    errorMessage .= " Verify the configured model accepts image input; no text-only fallback was sent."
+                else if status=413
+                    errorMessage .= " Crop a smaller image region."
+            }
+            CompleteAPIRequest(context,errorMessage)
         }
     } catch as e {
         CompleteAPIRequest(context, "The request outcome is uncertain: " e.Message, "", 0, true)
@@ -439,6 +469,8 @@ CompleteAPIRequest(context, errorMessage := "", data := "", status := 0, abortRe
     if (context["terminal"])
         return
     context["terminal"] := true
+    if context.Get("imageRequest", false)
+        context["bodyJson"] := ""
     StopAPIRequestTimers(context)
     req := context["request"]
     if (abortRequest && IsObject(req)) {
