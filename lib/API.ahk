@@ -233,7 +233,7 @@ ValidateProviderInteger(value, name, minimum, fallback, maximum := "") {
 }
 
 ; Image data URIs can be megabytes. Keep base64 in the standard JSON
-; string path but avoid repeated escape passes and escaped forward slashes.
+; string path but omit the optional forward-slash escape pass.
 ; Text requests retain the exact legacy serialization.
 APISerializeBody(body, imageRequest := false) => Jxon_dump(body, "", 1, !imageRequest)
 

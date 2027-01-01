@@ -131,9 +131,22 @@ try {
     ; Same outline should not rebuild a GDI+ canvas or replace the control
     ; bitmap. Changed outlines reuse the canvas but still render exact pixels.
     canvas := data["frame"].ptr, hwnd := data["picture"].Hwnd
+    size := VocabImageClientSize(hwnd)
+    fullOutline := [0,0,size[1]-1,size[2]-1]
+    freq := 0, start := 0, finish := 0
+    DllCall("QueryPerformanceFrequency","int64*",&freq)
+    DllCall("QueryPerformanceCounter","int64*",&start)
+    ; Reproduce the old presentation operation with the exact cached source.
+    loop 60
+        VocabImageSetPicture(hwnd,data["scaled"].Render([0,0,size[1],size[2]],size[1],size[2],fullOutline).HBitmap())
+    DllCall("QueryPerformanceCounter","int64*",&finish)
+    oldPreviewMs := 1000*(finish-start)/freq
     displayed := SendMessage(0x173,0,0,hwnd)
+    DllCall("QueryPerformanceCounter","int64*",&start)
     loop 60
         VocabImageReset(data)
+    DllCall("QueryPerformanceCounter","int64*",&finish)
+    FileAppend("60 duplicate preview frames: old " Round(oldPreviewMs,2) " ms, reuse " Round(1000*(finish-start)/freq,2) " ms.`n","*")
     Check("60 unchanged previews reuse GDI canvas",data["frame"].ptr,canvas)
     Check("60 unchanged previews preserve displayed HBITMAP",SendMessage(0x173,0,0,hwnd),displayed)
     candidate := [60,0,60,80], size := VocabImageClientSize(hwnd)
