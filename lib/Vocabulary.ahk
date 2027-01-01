@@ -274,7 +274,8 @@ VocabBuildWindow() {
     regenerate := g.AddButton("x158 y202 w116 h33", "Regenerate")
     request := g.AddEdit("x282 y204 w254 h30", "")
     enrich := g.AddButton("x544 y202 w148 h33", "+ Add expression")
-    status := g.AddText("x18 y244 w674 h23", "")
+    status := g.AddText("x18 y244 w578 h23", "")
+    statusDetails := g.AddButton("x604 y244 w88 h23", "Details...")
     list := g.AddListView("x18 y274 w674 h166", ["Word / phrase", "Meaning", "Anki status"])
     list.ModifyCol(1, 210), list.ModifyCol(2, 325), list.ModifyCol(3, 110)
     cellEditor := g.AddEdit("x0 y0 w100 h24 Hidden -Multi", "")
@@ -296,7 +297,7 @@ VocabBuildWindow() {
     selectAll := g.AddButton("x184 y586 w100 h32 Disabled", "Select all")
     cancel := g.AddButton("x508 y586 w88 h32 Disabled", "Cancel AI")
     close := g.AddButton("x604 y586 w88 h32", "Close")
-    w := Map("gui", g, "source", source, "language", language, "request", request, "status", status,
+    w := Map("gui", g, "source", source, "language", language, "request", request, "status", status, "statusDetails", statusDetails,
         "cellEditor", cellEditor, "cellEdit", "", "rowEdits", Map(),
         "list", list, "listSplitter", listSplitter, "translationSplitter", translationSplitter, "translationLabel", translationLabel, "example", example, "exampleLabel", exampleLabel, "newExample", newExample, "toggleExample", toggleExample, "exampleVariants", Map(), "rich", !!module, "translation", translation, "add", add, "selectAll", selectAll, "cancel", cancel, "close", close,
         "generate", generate, "regenerate", regenerate, "enrich", enrich, "rows", [], "rowStatuses", [], "selected", "", "verified", false,
@@ -307,6 +308,7 @@ VocabBuildWindow() {
     correctedButton.OnEvent("Click", VocabViewCorrected)
     imageButton.OnEvent("Click", VocabImageOpen)
     selectedButton.OnEvent("Click", (*) => VocabUseEditSelection(source,request))
+    statusDetails.OnEvent("Click", (*) => VocabStatusDetails(w))
     generate.OnEvent("Click", (*) => VocabGenerate(false))
     regenerate.OnEvent("Click", (*) => VocabGenerate(false, true))
     enrich.OnEvent("Click", (*) => VocabGenerate(true))
@@ -414,7 +416,8 @@ VocabApplyLayout(w, width, height, panes := unset) {
     enrichX := width - margin - 148
     VocabMove(w, "request", 282, 189, enrichX - 282 - 8, 30)
     VocabMove(w, "enrich", enrichX, 187, 148, 33)
-    VocabMove(w, "status", margin, 227, contentW, 23)
+    VocabMove(w, "status", margin, 227, contentW - 96, 23)
+    VocabMove(w, "statusDetails", width - margin - 88, 226, 88, 24)
     listY := 251
     VocabMove(w, "list", margin, listY, contentW, panes[1])
     if layout["columnWidth"] != contentW {
@@ -994,8 +997,7 @@ VocabGenerate(manual, forceRefresh := false) {
         job["correctionKey"] := key
         prepared := w["preparedSource"]
         if !IsObject(prepared) || StrCompare(prepared["key"], key, true) != 0 {
-            VocabStartRequest(w, mode, VocabCorrectionPrompt(source, job["target"]), source, "Checking sentence for typos...",
-                VocabCorrectionResult.Bind(w, job))
+            VocabStartCorrectionRequest(w, job)
             return
         }
         if prepared["review"] {
@@ -1003,6 +1005,8 @@ VocabGenerate(manual, forceRefresh := false) {
             VocabCheckGeneration()
             return
         }
+        if prepared.Has("failure")
+            prepared["manual"] := job["manual"]
         VocabMinePrepared(w, job, prepared["corrected"])
         return
     }
@@ -1013,6 +1017,11 @@ VocabJobCurrent(w, job) {
     return w["captureRevision"] = job["revision"] && w["ask"] = job["ask"]
         && StrCompare(Trim(w["source"].Value), job["original"], true) = 0
         && GetConfigGeneration() = job["config"]
+}
+
+VocabStartCorrectionRequest(w, job) {
+    VocabStartRequest(w, job["mode"], VocabCorrectionPrompt(job["original"], job["target"]), job["original"], "Checking sentence for typos...",
+        VocabCorrectionResult.Bind(w, job), , VocabCorrectionFailure.Bind(w,job))
 }
 
 VocabCorrectionResult(w, job, text, truncated) {
@@ -1032,8 +1041,31 @@ VocabCorrectionResult(w, job, text, truncated) {
         w["preparedSource"] := prepared
         VocabQueueCorrectionContinuation(w, job)
     } catch as e
-        w["status"].Text := "No usable correction: " e.Message
+        VocabCorrectionFailure(w,job,e.Message)
     finally VocabShowDetails()
+}
+
+; Failed proofreading must not dead-end the captured sentence or send the
+; rejected candidate. Keep a failure decision scoped to the same capture,
+; source and AI config, just as successful correction decisions are scoped.
+VocabCorrectionFailure(w,job,reason) {
+    if IsObject(w.Get("correctionNext",""))
+        return ; A structured callback already claimed this continuation.
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    if !VocabJobCurrent(w,job) || !DllCall("IsWindowVisible","ptr",w["gui"].Hwnd,"int") {
+        w["status"].Text := "Input or settings changed. Generate again."
+        return
+    }
+    reason := Trim(String(reason))
+    if reason = ""
+        reason := "The provider did not return usable proofreading."
+    ; Bound a malformed provider diagnostic but keep normal messages intact.
+    if StrLen(reason)>2000
+        reason := SubStr(reason,1,2000) "..."
+    w["preparedSource"] := Map("key",job["correctionKey"],"corrected",job["original"],"review",true,"failure",reason,"manual",job["manual"])
+    VocabQueueCorrectionContinuation(w,job)
+    VocabShowDetails()
 }
 
 VocabQueueCorrectionContinuation(w, job) {
@@ -1044,7 +1076,7 @@ VocabQueueCorrectionContinuation(w, job) {
     _vocabBusy := true
     w["pending"] := true
     w["cancel"].Enabled := true
-    w["status"].Text := "Sentence checked. Preparing vocabulary..."
+    w["status"].Text := w["preparedSource"].Has("failure") ? "Proofreading failed. Preparing safe recovery..." : "Sentence checked. Preparing vocabulary..."
     SetTimer(VocabCheckGeneration, 150)
 }
 
@@ -1071,7 +1103,12 @@ VocabContinueCorrection(w, job) {
         return
     }
     if prepared["review"] {
-        try VocabReviewCorrection(w, job, prepared)
+        try {
+            if prepared.Has("failure")
+                VocabReviewCorrectionFailure(w,job,prepared)
+            else
+                VocabReviewCorrection(w, job, prepared)
+        }
         catch as e {
             VocabCancelCorrectionContinuation(w)
             w["status"].Text := "Unable to open review: " e.Message
@@ -1116,19 +1153,142 @@ VocabReviewCorrection(w, job, prepared) {
     }
 }
 
+VocabReviewCorrectionFailure(w,job,prepared) {
+    global _vocabModal
+    g := Gui("+Owner" w["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture - Proofreading unavailable")
+    g.SetFont("s10","Segoe UI")
+    g.AddText("w540", "The proposed correction was not accepted. Your original text is unchanged. Choose how to continue.")
+    g.AddText("xm", "Why proofreading failed")
+    g.AddEdit("xm w540 h85 ReadOnly Wrap VScroll", prepared["failure"])
+    g.AddText("xm", "Original text")
+    g.AddEdit("xm w540 h110 ReadOnly Wrap VScroll",job["original"])
+    original := g.AddButton("xm w140", "Use original text")
+    edit := g.AddButton("x+8 w120", "Edit original")
+    retry := g.AddButton("x+8 w146", "Retry proofreading")
+    cancel := g.AddButton("x+8 w100 Default", "Cancel")
+    original.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w,g,job,"original"))
+    edit.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w,g,job,"edit"))
+    retry.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w,g,job,"retry"))
+    cancel.OnEvent("Click", (*) => VocabCorrectionReviewChoice(w,g,job,"cancel"))
+    g.OnEvent("Close", (*) => VocabCorrectionReviewChoice(w,g,job,"cancel"))
+    g.OnEvent("Escape", (*) => VocabCorrectionReviewChoice(w,g,job,"cancel"))
+    _vocabModal := g
+    w["gui"].Opt("+Disabled")
+    w["status"].Text := "Proofreading failed. Use original, edit, or retry."
+    try {
+        g.Show()
+        cancel.Focus()
+    } catch as e {
+        VocabCloseModal(g)
+        throw e
+    }
+}
+
 VocabCorrectionReviewChoice(w, g, job, choice) {
+    global _vocabBusy
     VocabCloseModal(g)
-    if choice = "cancel" || !VocabJobCurrent(w, job) {
+    if choice = "cancel" || choice = "edit" || !VocabJobCurrent(w, job) {
         VocabCancelCorrectionContinuation(w)
-        w["status"].Text := "Correction review cancelled. Previous results kept."
+        w["status"].Text := choice="edit" ? "Edit the original text, then Generate or Add expression." : "Correction review cancelled. Previous results kept."
+        if choice="edit"
+            w["source"].Focus()
         VocabShowDetails()
         return
     }
     prepared := w["preparedSource"]
+    if !IsObject(prepared) || StrCompare(prepared["key"],job["correctionKey"],true)!=0 {
+        VocabCancelCorrectionContinuation(w)
+        return
+    }
+    if choice="retry" && prepared.Has("failure") {
+        ; Hold the existing inter-stage guard until a new explicit proofreading
+        ; request has claimed it (including a synchronous preparation failure).
+        w["preparedSource"] := "", w["correctionNext"] := ""
+        try VocabStartCorrectionRequest(w,job)
+        finally {
+            if !IsObject(w.Get("correctionNext",""))
+                _vocabBusy := false
+        }
+        return
+    }
+    if prepared.Has("failure") && choice!="original" {
+        VocabCancelCorrectionContinuation(w)
+        w["status"].Text := "Rejected correction cannot be used. Generate to review original or retry."
+        return
+    }
     if choice = "original"
         prepared["corrected"] := job["original"]
+    if prepared.Has("failure")
+        prepared["manual"] := job["manual"]
     prepared["review"] := false
     VocabContinueCorrection(w, job)
+}
+
+VocabCurrentProofreadingFailure(w) {
+    prepared := w["preparedSource"]
+    if w["ask"] || !IsObject(prepared) || !prepared.Has("failure")
+        return ""
+    state := VocabEnsureState()
+    if !VocabAutoCorrectEnabled(state)
+        return ""
+    mode := GetSetting("vocabulary_capture","mode",GetSetting("settings","default_mode"))
+    key := VocabJson([Trim(w["source"].Value),state["target"],state["translation"],mode,GetConfigGeneration()])
+    return StrCompare(prepared["key"],key,true)=0 ? prepared : ""
+}
+
+VocabStatusDetails(w) {
+    global _vocabModal
+    if IsRequestOrCaptureBusy() || IsObject(_vocabModal)
+        return
+    VocabCancelPendingAuto(w)
+    VocabEndCellEdit(w,true)
+    prepared := VocabCurrentProofreadingFailure(w)
+    message := w["status"].Text
+    if IsObject(prepared) {
+        message .= "`n`nProofreading failed: " prepared["failure"]
+        if !prepared["review"]
+            message .= "`nThe original text was selected for this capture. Generate and Add expression reuse that decision without paying for proofreading again."
+    }
+    g := Gui("+Owner" w["gui"].Hwnd " +AlwaysOnTop", "Vocabulary Capture - Status details")
+    g.SetFont("s10","Segoe UI")
+    g.AddEdit("w520 h160 ReadOnly Wrap VScroll",message)
+    if IsObject(prepared) {
+        retry := g.AddButton("xm w155", "Retry proofreading")
+        retry.OnEvent("Click", (*) => VocabRetryProofreadingFromDetails(w,g,prepared))
+        close := g.AddButton("x+8 w100 Default", "Close")
+    } else
+        close := g.AddButton("xm w100 Default", "Close")
+    close.OnEvent("Click", (*) => VocabCloseModal(g))
+    g.OnEvent("Close", (*) => VocabCloseModal(g))
+    g.OnEvent("Escape", (*) => VocabCloseModal(g))
+    _vocabModal := g
+    w["gui"].Opt("+Disabled")
+    try {
+        g.Show()
+        close.Focus()
+    } catch as e {
+        VocabCloseModal(g)
+        throw e
+    }
+}
+
+VocabRetryProofreadingFromDetails(w,g,prepared) {
+    global _vocabCaptureDispatch
+    priorCritical := A_IsCritical
+    Critical("On")
+    _vocabCaptureDispatch := true
+    try {
+        VocabCloseModal(g)
+        if VocabCurrentProofreadingFailure(w)!=prepared || IsRequestOrCaptureBusy() {
+            w["status"].Text := "Input or settings changed. Generate again."
+            return
+        }
+        w["preparedSource"] := ""
+        VocabGenerate(prepared.Get("manual",false),true)
+    } finally {
+        _vocabCaptureDispatch := false
+        Critical(priorCritical)
+    }
 }
 
 VocabViewCorrected(*) {
@@ -1167,7 +1327,21 @@ VocabMinePrepared(w, job, effective) {
     prompt := ask ? VocabAskPrompt(effective, job["target"], job["translation"]) : VocabPrompt(effective, job["target"], job["translation"], requested, selected)
     status := ask ? (job["force"] ? "Regenerating expressions..." : "Generating expressions...")
         : (job["force"] ? "Regenerating vocabulary..." : "Generating vocabulary...")
-    VocabStartRequest(w, job["mode"], prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask, effective, job["revision"]))
+    if IsObject(VocabCurrentProofreadingFailure(w))
+        status := "Proofreading skipped. Mining original text..."
+    VocabStartRequest(w, job["mode"], prompt, source, status, VocabResult.Bind(w, source, requested, key, manual, ask, effective, job["revision"]), , VocabMiningFailure.Bind(w,job))
+}
+
+VocabMiningFailure(w,job,reason) {
+    ; Reuse the independently approved/rejected proofreading decision on
+    ; later mining attempts. Show the real provider error in Status details.
+    w["pending"] := false
+    w["cancel"].Enabled := false
+    if VocabJobCurrent(w,job)
+        w["status"].Text := "Unable to generate: " reason
+    else
+        w["status"].Text := "Input or settings changed. Generate again."
+    VocabShowDetails()
 }
 
 VocabGenerateExample(*) {
@@ -1219,7 +1393,7 @@ VocabNewExampleResult(w, original, source, ask, previous, lexical, text, truncat
     }
 }
 
-VocabStartRequest(w, mode, prompt, source, status, callback, imagePayload := unset) {
+VocabStartRequest(w, mode, prompt, source, status, callback, imagePayload := unset, failureHandler := unset) {
     global _running, _activeRequestContext, _requestMetrics, _activeWin
     _running := true
     _activeWin := w["gui"].Hwnd
@@ -1230,17 +1404,27 @@ VocabStartRequest(w, mode, prompt, source, status, callback, imagePayload := uns
     try {
         VocabShowDetails()
         CallAPI(mode, "vocabulary_capture", prompt, "", "", source, source, Map("hwnd", _activeWin),
-            callback, VocabRequestCancelled.Bind(w), imagePayload?)
+            callback, VocabRequestCancelled.Bind(w), imagePayload?, failureHandler?)
     } catch as e {
-        w["status"].Text := "Unable to generate: " e.Message
-        w["pending"] := false
+        if IsSet(failureHandler)
+            failureHandler.Call("Unable to start AI request: " e.Message)
+        else {
+            w["status"].Text := "Unable to generate: " e.Message
+            w["pending"] := false
+        }
     } finally {
         if !IsObject(_activeRequestContext) {
             FinalizeRequest("aborted")
-            w["cancel"].Enabled := false
-            if w.Get("pending", false) {
-                w["pending"] := false
-                w["status"].Text := "Generation could not start. Check AI settings."
+            if IsObject(w.Get("correctionNext","")) {
+                ; A structured preparation failure claimed recovery before a
+                ; transport context existed. Do not overwrite or cancel it.
+                SetTimer(VocabCheckGeneration,150)
+            } else {
+                w["cancel"].Enabled := false
+                if w.Get("pending", false) {
+                    w["pending"] := false
+                    w["status"].Text := "Generation could not start. Check AI settings."
+                }
             }
             VocabShowDetails()
         } else if w.Get("pending", false) {
@@ -1329,6 +1513,8 @@ VocabAcceptRows(w, entries, manual, source, cached := false, ask := false, rejec
     w["status"].Text := entries.Length " result(s)" (cached ? " · reused from cache" : "") " · " detail
     if corrected
         w["status"].Text := "Corrected source - " w["status"].Text
+    else if IsObject(VocabCurrentProofreadingFailure(w))
+        w["status"].Text := entries.Length " result(s) · original (proofreading skipped)" (cached ? " · cached" : "") (rejected ? " · " rejected " skipped" : "")
     VocabRenderRows()
 }
 
