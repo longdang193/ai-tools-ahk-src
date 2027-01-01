@@ -130,6 +130,34 @@ try {
         r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision",pair[4],"text",pair[3])]),"openai",p)[1]
         Check(r["decision"]="review" && r["text"]=pair[1],"uncertain row safely reviewed: " pair[1] " => " r["decision"])
     }
+    ; Single-track can produce a bounded OPTIONAL typo proposal only. The
+    ; browser must retain the original unless the user explicitly accepts it.
+    for spec in [
+        ["de","Das ist klaer.","Das ist klar.",true],
+        ["de","Das ist klr.","Das ist klar.",true],
+        ["en","Ths is fine.","This is fine.",true],
+        ["en","This is fane.","This is fine.",true],
+        ["de","Das ist klaer.","Das ist klar!",false],
+        ["de","Das ist klaer.","Das  ist klar.",false],
+        ["de","Das ist klaer.","Das ist immer klar.",false],
+        ["de","Das ist klaer.","Das war klar.",false],
+        ["de","Das ist nicht richtig.","Das ist nich richtig.",false],
+        ["en","We have four apples.","We have tour apples.",false],
+        ["de","Das ist klaer.","Das ist Klaer.",false],
+        ["de","Das ist 5.","Das ist 6.",false],
+        ["de","Ich bin da.","Ich bin a.",false],
+        ["fr","Le chaat arrive.","Le chat arrive.",false],
+        ["de","Mein Lieblingsmesser.","Ah, Nudeln, mein Lieblingsessen.",false]
+    ] {
+        p:=request.Clone(),p["language"]:=spec[1],p["items"]:=[Map("id",7,"primary",spec[2],"support","")]
+        Check(VocabSmartMergeSingleTrackProposalSafe(spec[2],spec[3],spec[1])=spec[4],"single-track one-letter gate: " spec[2] " / " spec[3])
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","corrected","text",spec[3])]),"openai",p)[1]
+        Check(r["decision"]=(spec[4]?"corrected":"review") && r["text"]=(spec[4]?spec[3]:spec[2]),"single-track optional proposal parser: " spec[2] " / " spec[3])
+    }
+    p:=request.Clone(),p["language"]:="de",p["items"]:=[Map("id",7,"primary","Mein Lieblingsmesser.","support","Ah, Nudeln, mein Lieblingsessen.")]
+    r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","support")]),"openai",p)[1]
+    Check(r["decision"]="support" && r["text"]="Ah, Nudeln, mein Lieblingsessen.","exact source alternative retains lexical expansion and wording")
+    Check(InStr(VocabSmartMergePrompt(p),"optional unverified proposal"),"single-track prompt explicitly asks for optional proposal")
     ; Signed facts and units are evidence, not punctuation that may be dropped.
     minus:=Chr(0x2212), fullPlus:=Chr(0xFF0B), narrow:=Chr(0x202F)
     for pair in [[minus "5 degrees.","5 degrees."],["- 5 degrees.","5 degrees."],["+5 degrees.","5 degrees."],

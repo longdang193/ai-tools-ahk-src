@@ -148,6 +148,12 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'support', support
             elif primary.startswith('spoken-fixture:'):
                 decision, text = 'support', support
+            elif primary == 'Das ist klaer.' and not support:
+                decision, text = 'corrected', 'Das ist klar.'
+            elif primary == 'Das ist nicht richtig.' and not support:
+                decision, text = 'corrected', 'Das ist nich richtig.'
+            elif primary == 'Mein Lieblingsmesser.' and support:
+                decision, text = 'support', support
             elif primary == 'merge-invent':
                 decision, text = 'corrected', 'invented text not in either source'
             ident = item['id']
@@ -446,6 +452,15 @@ SetTimer(VocabChromeStartup, -1)''', 1)
             result,_=native_payload(merge_request(fingerprint,spoken,context='Agreed earlier caption: Rob Hall.',language=language))
             assert result=={'status':'ok','fingerprint':fingerprint,'items':expected},result
         print('PASS compact support preserves recognized spoken DE/EN signs, quantities, units, ordinals and negation; unrelated factual-safe lexical choice remains available')
+        optional_items = [{'id':1,'primary':'Das ist klaer.','support':''},
+                          {'id':2,'primary':'Das ist nicht richtig.','support':''},
+                          {'id':3,'primary':'Mein Lieblingsmesser.','support':'Ah, Nudeln, mein Lieblingsessen.'}]
+        optional_result,_ = native_payload(merge_request(fingerprint,optional_items))
+        assert optional_result == {'status':'ok','fingerprint':fingerprint,'items':[
+            {'id':1,'decision':'corrected','text':'Das ist klar.'},
+            {'id':2,'decision':'review','text':'Das ist nicht richtig.'},
+            {'id':3,'decision':'support','text':'Ah, Nudeln, mein Lieblingsessen.'}]}, optional_result
+        print('PASS native single-track optional typo proposal, protected negation and exact alternative source')
         if not independent:
             for marker in ('expired-before-start','expired-before-send'):
                 for payload in ({'type':'translate','source':'de','target':'en','texts':[marker]},
