@@ -144,6 +144,96 @@ try {
     for pair in [[minus "5 degrees.","-5 degrees."],["- 5 degrees.","-5 degrees."],[fullPlus "5 degrees.","+5 degrees."],
         ["5" narrow "kg.","5kg."],["5 °C.","5°C."],["-" Chr(0x20AC) "5.",Chr(0x20AC) "-5."]]
         Check(VocabSmartMergeSameFacts(pair[1],pair[2],"en"),"equivalent sign/unit notation " pair[1] " vs " pair[2])
+    ; Known fully spoken quantities/units must not bypass the digit guard
+    ; just because the provider selected the exact supporting caption.
+    for pair in [
+        ["de","Es sind minus fünf Grad.","Es sind fünf Grad."],
+        ["de","Es sind fu" Chr(0x308) "nf Grad.","Es sind zwo" Chr(0x308) "lf Grad."],
+        ["de","Es sind " Chr(0x2212) " fünf Grad.","Es sind fünf Grad."],
+        ["de",Chr(0x20AC) " fünf.","$ fünf."],
+        ["de","Es sind plus fünf Grad.","Es sind minus fünf Grad."],
+        ["de","Wir haben zwei Flaschen.","Wir haben drei Flaschen."],
+        ["de","Es sind fünfundzwanzig Grad.","Es sind fünfunddreißig Grad."],
+        ["de","Einhundertfünfzig Personen.","Einhundertsechzig Personen."],
+        ["de","Zweitausendfünfundzwanzig.","Zweitausendsechsundzwanzig."],
+        ["de","Es sind fünf Kilogramm.","Es sind fünf Gramm."],
+        ["de","Fünf Prozent.","Fünf Euro."],
+        ["de","Fünf mW.","Fünf MW."],
+        ["de","Fünf " Chr(0x20AC) ".","Fünf $."],
+        ["de","Ein Liter Wasser.","Ein Gramm Wasser."],
+        ["de","Grad fünf.","Liter fünf."],
+        ["en","kg 5.","g 5."],
+        ["de","Das ist das erste Lager.","Das ist das zweite Lager."],
+        ["de","Am einundzwanzigsten Tag.","Am zweiundzwanzigsten Tag."],
+        ["de","Der einundzwanzigste Tag.","Der zweiundzwanzigste Tag."],
+        ["de","Viereinhalb Stunden.","Dreieinhalb Stunden."],
+        ["de","Eineinhalb Stunden.","Zweieinhalb Stunden."],
+        ["de","Das ist keineswegs richtig.","Das ist richtig."],
+        ["de","Das ist mitnichten richtig.","Das ist richtig."],
+        ["de","Wir finden es nirgends.","Wir finden es."],
+        ["de","Das kommt nimmer vor.","Das kommt vor."],
+        ["en","We have five bottles.","We have four bottles."],
+        ["en","It is negative five degrees.","It is five degrees."],
+        ["en","Twenty-one kilograms.","Twenty-two kilograms."],
+        ["en","We have five grams.","We have five kilograms."],
+        ["en","Five percent.","Five dollars."],
+        ["en","The first camp is safe.","The second camp is safe."],
+        ["en","It is half a litre.","It is a litre."],
+        ["en","We cannot go.","We can go."],
+        ["en","We hardly slept.","We slept."],
+        ["en","We barely made it.","We made it."]
+    ] {
+        Check(!VocabSmartMergeSameFacts(pair[2],pair[3],pair[1]),"spoken facts protected " pair[2] " vs " pair[3])
+        p:=request.Clone(),p["language"]:=pair[1],p["items"]:=[Map("id",7,"primary",pair[2],"support",pair[3])]
+        for decision in ["support","corrected"] {
+            compact:=decision="support" ? Map("id",7,"decision",decision) : Map("id",7,"decision",decision,"text",pair[3])
+            r:=VocabSmartMergeParse(Fixture([compact]),"openai",p)[1]
+            Check(r["decision"]="review" && r["text"]=pair[2],"unsafe spoken " decision " downgraded")
+        }
+    }
+    for pair in [
+        ["de","Fünf Kilogramm.","fünf Kilogramm."],
+        ["de","Fu" Chr(0x308) "nf Kilogramm.","Fünf Kilogramm."],
+        ["de","Das ist so 1 Situation.","Das ist so eine Situation."],
+        ["de","Fünf Flaschen sind bereit. Rob Holl schaut.","Fünf Flaschen sind bereit. Rob Hall schaut."],
+        ["en","Five bottles are ready. Rob Holl looks.","Five bottles are ready. Rob Hall looks."]
+    ] {
+        p:=request.Clone(),p["language"]:=pair[1],p["context"]:="Agreed context: Rob Hall is present.",p["items"]:=[Map("id",7,"primary",pair[2],"support",pair[3])]
+        Check(VocabSmartMergeSameFacts(pair[2],pair[3],pair[1]),"protected facts unchanged")
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","support")]),"openai",p)[1]
+        Check(r["decision"]="support" && r["text"]=pair[3],"strict explicit supporting source with unchanged facts")
+    }
+    ; Decomposed negation must not bypass a signature; contractions
+    ; and bare unit-like words must not become standalone unit facts.
+    for pair in [
+        ["de","Das ist unmo" Chr(0x308) "glich.","Das ist möglich."],
+        ["de","Ein Liter Wasser.","Ein Gramm Wasser."],
+        ["en","We have five m.","We have five cm."],
+        ["en","We have 5 m.","We have 5 cm."],
+        ["en","I can" Chr(0x2019) "t go.","I can go."]
+    ] {
+        p:=request.Clone(),p["language"]:=pair[1],p["items"]:=[Map("id",7,"primary",pair[2],"support",pair[3])]
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","support")]),"openai",p)[1]
+        Check(r["decision"]="review" && r["text"]=pair[2],"protect normalized fact " pair[2])
+    }
+    for pair in [
+        ["en","I'm ready.","I am ready."],
+        ["en","I" Chr(0x2019) "m ready.","I am ready."],
+        ["en","I'm 5 years old.","I am 5 years old."],
+        ["en","It's ready.","It is ready."],
+        ["de","Er ist am Tag hier.","Er ist hier."],
+        ["de","Das ist unmo" Chr(0x308) "glich.","Das ist unmöglich."],
+        ["en","I can't go.","I can" Chr(0x2019) "t go."]
+    ] {
+        p:=request.Clone(),p["language"]:=pair[1],p["items"]:=[Map("id",7,"primary",pair[2],"support",pair[3])]
+        Check(VocabSmartMergeSameFacts(pair[2],pair[3],pair[1]),"no false fact mismatch for equivalent or unquantified text")
+        r:=VocabSmartMergeParse(Fixture([Map("id",7,"decision","support")]),"openai",p)[1]
+        Check(r["decision"]="support" && r["text"]=pair[3],"exact source rendering retained")
+    }
+    ; Normalization failure is unsafe, not permission to compare partial or
+    ; raw signatures. Simulate a lone UTF-16 surrogate (host rejects it).
+    invalid:=Chr(0xD800)
+    Check(!VocabSmartMergeSameFacts(invalid,invalid,"de"),"normalization failure fails closed")
     Check(!VocabSmartMergeOrderedFrom("Wir sind heute wirklich mit dem Zug nach Berlin gefahren.","Wir heute sind wirklich mit dem Zug nach Berlin gefahren."),"shared word order cannot be rearranged")
     Check(VocabSmartMergeOrderedFrom("Wir sind heute mit dem Zug gefahren.","Wir sind heute mit dem Fahrrad gefahren."),"supported substitution preserves shared order")
     for negFixture in [["en","I don't go.","I do go."],["vi","Tôi không đi.","Tôi đi."],["zh","我不去。","我去。"],["fr","Je ne viens pas.","Je viens."]]

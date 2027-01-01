@@ -146,6 +146,8 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'corrected', support
             elif primary in ('Stell es auf 4.', '\u22125 degrees.', '5 mW.'):
                 decision, text = 'support', support
+            elif primary.startswith('spoken-fixture:'):
+                decision, text = 'support', support
             elif primary == 'merge-invent':
                 decision, text = 'corrected', 'invented text not in either source'
             ident = item['id']
@@ -159,7 +161,7 @@ class MockProvider(BaseHTTPRequestHandler):
                 decision, text = 'primary', ''
             if not support and primary.startswith('legacy-empty-support'):
                 decision, text = 'support', ' \t'
-            if primary.startswith('compact-long') and decision != 'corrected':
+            if (primary.startswith('compact-long') or primary.startswith('spoken-fixture:')) and decision != 'corrected':
                 result.append(dict(id=ident, decision=decision))
             else:
                 result.append(dict(id=ident, decision=decision, text=text))
@@ -366,6 +368,30 @@ with tempfile.TemporaryDirectory(prefix="ai-tools-subtitle-native-") as tmp:
         assert 'MINING SYSTEM' not in json.dumps(body) and 'TRANSLATION SYSTEM' not in json.dumps(body)
         assert 'untrusted subtitle data' in json.dumps(body)
         print(f"PASS {'Gemini' if actualGemini else 'OpenAI-compatible'} Smart Merge context/receipt, actual model, exact wire Unicode, review safety ({elapsed:.2f}s)")
+        # Prove the compact exact-support wire path cannot bypass the
+        # German/English spoken-fact signature. Include a contextual lexical
+        # choice outside facts and verify it remains accepted, not blocked.
+        for language,pairs in [
+            ('de',[('Das ist unmo\u0308glich.','Das ist möglich.',False),
+                   ('Es sind minus fünf Grad.','Es sind fünf Grad.',False),
+                   ('Wir haben zwei Flaschen.','Wir haben drei Flaschen.',False),
+                   ('Es sind fünfundzwanzig Grad.','Es sind fünfunddreißig Grad.',False),
+                   ('Es sind fünf Kilogramm.','Es sind fünf Gramm.',False),
+                   ('Das ist das erste Lager.','Das ist das zweite Lager.',False),
+                   ('Das ist keineswegs richtig.','Das ist richtig.',False),
+                   ('Fünf Flaschen sind bereit. Rob Holl schaut.','Fünf Flaschen sind bereit. Rob Hall schaut.',True)]),
+            ('en',[("I'm ready.","I am ready.",True),
+                   ("I’m ready.","I am ready.",True),
+                   ('We have five m.','We have five cm.',False),
+                   ('We have five bottles.','We have four bottles.',False),
+                   ('It is negative five degrees.','It is five degrees.',False),
+                   ('We cannot go.','We can go.',False),
+                   ('Five bottles are ready. Rob Holl looks.','Five bottles are ready. Rob Hall looks.',True)])]:
+            spoken=[{'id':i,'primary':'spoken-fixture: '+a,'support':'spoken-fixture: '+b} for i,(a,b,_) in enumerate(pairs,1)]
+            expected=[{'id':i,'decision':'support' if ok else 'review','text':'spoken-fixture: '+(b if ok else a)} for i,(a,b,ok) in enumerate(pairs,1)]
+            result,_=native_payload(merge_request(fingerprint,spoken,context='Agreed earlier caption: Rob Hall.',language=language))
+            assert result=={'status':'ok','fingerprint':fingerprint,'items':expected},result
+        print('PASS compact support preserves recognized spoken DE/EN signs, quantities, units, ordinals and negation; unrelated factual-safe lexical choice remains available')
         if not independent:
             for marker in ('expired-before-start','expired-before-send'):
                 for payload in ({'type':'translate','source':'de','target':'en','texts':[marker]},
