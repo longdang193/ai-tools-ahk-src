@@ -70,6 +70,7 @@ try {
     APIAttachImage(body,"gemini",png)
     Check("Gemini inline type",body["contents"][1]["parts"][2]["inline_data"]["mime_type"],"image/png")
     Check("Gemini exact payload",body["contents"][1]["parts"][2]["inline_data"]["data"],png["data"])
+    CheckImageSerialization(body,png)
     ; The production image transport must receive the 307 without replaying
     ; a POST or credential on the distinctly bound loopback destination.
     redirectBody := GetBody("mode_mock","vocabulary_capture",VocabImagePrompt("German","English","",false),"","")
@@ -78,7 +79,7 @@ try {
     redirectReq.SetTimeouts(1000,1000,1000,5000)
     redirectReq.SetRequestHeader("Content-Type","application/json")
     redirectReq.SetRequestHeader("Authorization","Bearer redirect-fixture-key")
-    redirectReq.Send(VocabJson(redirectBody))
+    redirectReq.Send(APISerializeBody(redirectBody,true))
     start := A_TickCount
     while !APIRequestReady(redirectReq,true) {
         if A_TickCount-start > 10000
@@ -106,18 +107,72 @@ try {
     VocabShow(Map("sentence","Previous draft."),false,false,false)
     w:=_vocabWindow
     Check("image input button visible",w["imageButton"].Visible,true)
+    ; Warm up GUI resources, then exercise only local open/render/close cycles.
+    VocabImageOpen(), VocabImageSetBitmap(_vocabImageDialog,bmp), VocabImageClose(_vocabImageDialog)
+    gdiBefore := GuiResources(0), userBefore := GuiResources(1)
+    loop 10 {
+        VocabImageOpen(), trial:=_vocabImageDialog, VocabImageSetBitmap(trial,bmp)
+        VocabImageRenderPreview(trial,[10,10,90,60])
+        VocabImageClose(trial)
+        if IsObject(trial["frame"]) || IsObject(trial["frameSource"]) || IsObject(trial["bitmap"])
+            throw Error("Closed picker retained image resources.")
+        trial:=""
+    }
+    gdiAfter := GuiResources(0), userAfter := GuiResources(1)
+    Check("repeat close has no accumulating GDI handles",gdiAfter<=gdiBefore+4,true)
+    Check("repeat close has no accumulating USER handles",userAfter<=userBefore+4,true)
+    FileAppend("Ten local open/render/close cycles: GDI " gdiBefore " -> " gdiAfter "; USER " userBefore " -> " userAfter ".`n","*")
     VocabImageOpen()
     data:=_vocabImageDialog
     Check("preview opened",IsObject(data),true)
     Check("empty image cannot generate",data["generate"].Enabled,false)
     VocabImageFile(data,fixture)
     Check("loaded image can generate",data["generate"].Enabled,true)
+    ; Same outline should not rebuild a GDI+ canvas or replace the control
+    ; bitmap. Changed outlines reuse the canvas but still render exact pixels.
+    canvas := data["frame"].ptr, hwnd := data["picture"].Hwnd
+    size := VocabImageClientSize(hwnd)
+    fullOutline := [0,0,size[1]-1,size[2]-1]
+    freq := 0, start := 0, finish := 0
+    DllCall("QueryPerformanceFrequency","int64*",&freq)
+    DllCall("QueryPerformanceCounter","int64*",&start)
+    ; Reproduce the old presentation operation with the exact cached source.
+    loop 60
+        VocabImageSetPicture(hwnd,data["scaled"].Render([0,0,size[1],size[2]],size[1],size[2],fullOutline).HBitmap())
+    DllCall("QueryPerformanceCounter","int64*",&finish)
+    oldPreviewMs := 1000*(finish-start)/freq
+    displayed := SendMessage(0x173,0,0,hwnd)
+    DllCall("QueryPerformanceCounter","int64*",&start)
+    loop 60
+        VocabImageReset(data)
+    DllCall("QueryPerformanceCounter","int64*",&finish)
+    FileAppend("60 duplicate preview frames: old " Round(oldPreviewMs,2) " ms, reuse " Round(1000*(finish-start)/freq,2) " ms.`n","*")
+    Check("60 unchanged previews reuse GDI canvas",data["frame"].ptr,canvas)
+    Check("60 unchanged previews preserve displayed HBITMAP",SendMessage(0x173,0,0,hwnd),displayed)
+    candidate := [60,0,60,80], size := VocabImageClientSize(hwnd)
+    outline := [Round(60*size[1]/120),0,Round(60*size[1]/120)-1,size[2]-1]
+    expected := data["scaled"].Render([0,0,size[1],size[2]],size[1],size[2],outline)
+    VocabImageRenderPreview(data,candidate)
+    Check("different outline reuses canvas",data["frame"].ptr,canvas)
+    Check("different outline updates HBITMAP",SendMessage(0x173,0,0,hwnd)!=displayed,true)
+    for x in [0,Floor(size[1]/2),size[1]-1] {
+        for y in [0,Floor(size[2]/2),size[2]-1] {
+            a:=0,b:=0
+            DllCall("gdiplus\GdipBitmapGetPixel","ptr",data["frame"].ptr,"int",x,"int",y,"uint*",&a)
+            DllCall("gdiplus\GdipBitmapGetPixel","ptr",expected.ptr,"int",x,"int",y,"uint*",&b)
+            Check("reused preview exact pixel " x ":" y,a,b)
+        }
+    }
+    expected := ""
+    VocabImageReset(data)
     Check("no image sent by load",Stats()["images"],0)
     Check("alternate profile available in selector",data["routes"].Length,2)
     Check("alternate uses own model, not vocabulary override",data["routes"][2]["model"],"fixture-alternate")
     Check("configured default selected",data["modelChoice"].Value,1)
     VocabImageFile(data,root "\no-such-file.png")
     Check("invalid replacement disables upload",data["generate"].Enabled,false)
+    Check("invalid replacement releases frame",IsObject(data["frame"]),false)
+    Check("invalid replacement releases frame source",IsObject(data["frameSource"]),false)
     VocabImageFile(data,fixture)
     hwnd:=data["picture"].Hwnd
     VocabImageDown(0,0,0x201,hwnd),VocabImageUp(0,0,0x202,hwnd)
@@ -133,6 +188,8 @@ try {
     Check("native preview crop x",data["rect"][1],60)
     VocabImageGenerate(data)
     WaitReview()
+    Check("closed picker releases presentation canvas",IsObject(data["frame"]),false)
+    Check("closed picker releases presentation source",IsObject(data["frameSource"]),false)
     Check("one image call",Stats()["images"],1)
     Check("no text call",Stats()["text"],0)
     Check("crop dimensions transmitted",Stats()["width"],60)
@@ -290,6 +347,43 @@ try {
     try DirDelete(root)
 }
 ExitApp(exitCode)
+
+; Test both provider body shapes and the actual serializer with a synthetic
+; 2 MiB base64 value; timing is diagnostic, not a flaky threshold.
+CheckImageSerialization(gemini,png) {
+    fixture := "A slash /, quote " Chr(34) ", backslash \, newline`n, tab`t, control " Chr(1) " · Größe 中文"
+    body := GetBody("mode_mock","vocabulary_capture",fixture,"","")
+    APIAttachImage(body,"openai",png)
+    for payload in [gemini,body] {
+        legacy := Jxon_dump(payload), compact := APISerializeBody(payload,true)
+        old := Jxon_Load(&legacy), roundtrip := Jxon_Load(&compact)
+        Check("image JSON roundtrip identical",StrCompare(Jxon_dump(old),Jxon_dump(roundtrip),true)=0,true)
+        Check("default legacy JSON unchanged",APISerializeBody(payload),legacy)
+    }
+    big := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    loop 15
+        big .= big
+    sample := Map("messages",[Map("content",[Map("type","text","text",fixture),Map("type","image_url","image_url",Map("url","data:image/png;base64," big))])])
+    freq := 0, start := 0, finish := 0, legacyTotal := 0, compactTotal := 0
+    DllCall("QueryPerformanceFrequency","int64*",&freq)
+    loop 3 {
+        DllCall("QueryPerformanceCounter","int64*",&start)
+        legacy := Jxon_dump(sample)
+        DllCall("QueryPerformanceCounter","int64*",&finish)
+        legacyTotal += finish-start
+        DllCall("QueryPerformanceCounter","int64*",&start)
+        compact := APISerializeBody(sample,true)
+        DllCall("QueryPerformanceCounter","int64*",&finish)
+        compactTotal += finish-start
+    }
+    Check("large image JSON avoids one escaped slash per repeated block",StrLen(legacy)-StrLen(compact),32770)
+    parsed := Jxon_Load(&compact)
+    Check("large data URI intact",StrCompare(parsed["messages"][1]["content"][2]["image_url"]["url"],"data:image/png;base64," big,true)=0,true)
+    Check("large JSON preserves escaped prompt",StrCompare(parsed["messages"][1]["content"][1]["text"],fixture,true)=0,true)
+    FileAppend("Image JSON 2 MiB synthetic: legacy " Round(1000*legacyTotal/freq/3,2) " ms, compact " Round(1000*compactTotal/freq/3,2) " ms; " StrLen(legacy) " -> " StrLen(compact) " characters.`n","*")
+}
+
+GuiResources(kind) => DllCall("GetGuiResources","ptr",DllCall("GetCurrentProcess","ptr"),"uint",kind,"uint")
 
 Check(name,actual,expected) {
     global checks
