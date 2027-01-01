@@ -30,7 +30,12 @@
     "lib/SubtitleTranslation.ahk",
     "lib/SubtitleSmartMerge.ahk",
     "chrome-bridge/NativeHost.cs",
-    "chrome-bridge/README.md"
+    "chrome-bridge/README.md",
+    "lib/VocabularyStudy.ahk",
+    "lib/VocabularyStudySettings.ahk",
+    "res/language-id/LICENSE",
+    "res/language-id/NOTICE.txt",
+    "res/language-id/model.tsv"
   ],
   "forbiddenPatterns": [
     "^settings\\.ini$",

@@ -300,6 +300,33 @@ try {
     malformed["entries"][1]["example"]:=fixed
     parsed:=VocabImageParse(VocabJson(malformed),"German",false)
     Check("invented source example rejected",parsed["entries"].Length,0)
+    ; The image route uses the configured default, but an OCR mismatch
+    ; must retain the crop and requested word without accepting stale rows.
+    study := VocabStudyDraft(_vocabState)
+    study["pairs"]["English"] := "English"
+    study["mode"] := "Automatic", study["default"] := "English"
+    _vocabState["study"] := study
+    VocabShow(Map("sentence",""),false,false,false)
+    imagesBefore := Stats()["images"], textBefore := Stats()["text"]
+    VocabImageOpen(), data:=_vocabImageDialog, VocabImageSetBitmap(data,bmp)
+    data["expression"].Value := "Freund"
+    VocabImageGenerate(data),WaitReview()
+    Check("OCR mismatch retains explicit original review",WinGetTitle("ahk_id " _vocabModal.Hwnd),"Vocabulary Capture - Review image text")
+    Check("mismatch made exactly one image request",Stats()["images"],imagesBefore+1)
+    Check("mismatch accepts no stale vocabulary before confirmation",w["rows"].Length,0)
+    ClickButton(_vocabModal,"Use original text"),WaitClosed()
+    Check("different language rejects image vocabulary",w["rows"].Length,0)
+    Check("selected expression preserved in reviewed text",w["request"].Value,"Freund")
+    VocabGenerate(false),WaitIdle()
+    Check("first text-only request preserves expression",Stats()["lastRequested"],"Freund")
+    Check("empty result leaves retry scope",w["rows"].Length,0)
+    VocabGenerate(false),WaitIdle()
+    Check("second text-only request preserves expression",Stats()["lastRequested"],"Freund")
+    Check("detected German after image default English",w["resultLanguage"],"German")
+    Check("success releases targeted retry scope",w["imageRetry"],"")
+    Check("no repeat image upload",Stats()["images"],imagesBefore+1)
+    Check("two manual text-only calls",Stats()["text"],textBefore+2)
+    _vocabState.Delete("study")
     ; Configured DeepSeek vision model can be selected without a network call.
     IniWrite("https://api.deepseek.com/chat/completions",SETTINGS_FILE,"mode_mock","endpoint")
     IniWrite("deepseek-flash",SETTINGS_FILE,"vocabulary_capture","model")
