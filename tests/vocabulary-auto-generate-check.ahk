@@ -392,6 +392,18 @@ CheckStudySettings(w,german) {
     Check("one-letter mixed boundary never auto-sends",Stats()["ai"],afterTechnical)
     Check("one-letter mixed boundary retains exact original",w["source"].Value,mixedNoSpace)
     Check("one-letter mixed boundary requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
+    ; Weak foreign constituents previously escaped the strict sentence veto,
+    ; then the relaxed half scores enabled an unsolicited request.
+    for mixedTechnical, expression in Map("The selected model returns structured data in the requested language. Vielen Dank.","model",
+        "Der Server hat während der Installation einen Fehler gemeldet. The server is unavailable.","Server") {
+        capture := Map("sentence",mixedTechnical,"selected",expression,"verified",true)
+        Check("mixed technical capture qualifies for auto-generate",VocabCanAutoGenerateSource(capture),true)
+        VocabShow(capture,false,true,false)
+        WaitAuto()
+        Check("relaxed mixed technical capture never auto-sends",Stats()["ai"],afterTechnical)
+        Check("relaxed mixed capture retains exact original",w["source"].Value,mixedTechnical)
+        Check("relaxed mixed capture requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
+    }
     study["pairs"].Delete("English")
     VocabShow(Map("sentence",english,"selected","traveler","verified",true),false,true,false)
     WaitAuto()
@@ -416,6 +428,16 @@ CheckCorroboratedTechnicalLanguage() {
         "The selected model returns structured data in the requested language.","The network adapter was disconnected during installation.","The recipe requires fresh tomatoes, onions and olive oil."]
         Check("corroborated longer English passage",VocabDetectLanguage(sentence),"English")
     Check("corroborated German passage",VocabDetectLanguage("Die Bibliothek enthält historische Dokumente und Fotografien."),"German")
+    Check("single technical sentence with trailing whitespace",VocabDetectLanguage(technical " `n"),"English")
+    ; Short uncertain phrases and longer technical foreign sentences can be
+    ; individually below the strict margin yet still pass both blended halves.
+    for mixed in ["The selected model returns structured data in the requested language. Vielen Dank.",
+        "Der Server hat während der Installation einen Fehler gemeldet. The server is unavailable.",
+        "Die Pflegekraft versorgt die Wunde und achtet auf die Vitalzeichen. De software detecteert automatisch de taal van de invoer.",
+        technical " Alles in Ordnung.", "Alles in Ordnung. " technical,
+        RTrim(technical,".") "; Alles in Ordnung.", RTrim(technical,".") "`nAlles in Ordnung.",
+        RTrim(technical,".") ".Alles in Ordnung."]
+        Check("relaxed path abstains for multiple source segments",VocabDetectLanguage(mixed),"")
     Check("ordinary short English still detects",VocabDetectLanguage("I am very tired."),"English")
     Check("ordinary short German still detects",VocabDetectLanguage("Das ist eine gute Idee."),"German")
     ; Never pick enabled English/German merely because Norwegian, Danish or

@@ -281,7 +281,10 @@ VocabDetectLanguageChecked(raw) {
     ; Check independently confident sentences before halves and word windows.
     ; Sentence boundaries preserve short foreign suffixes whose evidence is
     ; diluted when a word window straddles the language switch.
-    if VocabConflictingSentence(profiles,original,result)
+    ; Relaxed whole/half evidence cannot independently rule out a short or
+    ; low-confidence foreign sentence in a multi-sentence capture. Keep
+    ; that fallback to a single nonempty sentence/clause.
+    if VocabConflictingSentence(profiles,original,result,corroborate)
         return ""
     if words.Length>=4 {
         half := Floor(words.Length/2)
@@ -311,7 +314,7 @@ VocabDetectLanguageChecked(raw) {
     return names[result]
 }
 
-VocabConflictingSentence(profiles,source,wholeLanguage) {
+VocabConflictingSentence(profiles,source,wholeLanguage,requireSingleSegment := false) {
     ; Subtitle text can omit the space after a terminator. Insert a boundary
     ; separator for detection only, leaving the reviewed source untouched.
     ; Include a single uppercase word followed by whitespace (English I/A),
@@ -321,9 +324,15 @@ VocabConflictingSentence(profiles,source,wholeLanguage) {
     boundary := VocabNextSentenceBoundary(source,&pos,true)
     if !boundary || boundary>=length
         return false ; no internal sentence/clause boundary
+    seenSegment := false
     loop {
         end := boundary ? boundary : length
         sentence := Trim(RegExReplace(StrLower(SubStr(source,start,end-start+1)),"[^\p{L}\p{M}]+"," "))
+        if requireSingleSegment && sentence!="" {
+            if seenSegment
+                return true
+            seenSegment := true
+        }
         language := VocabModelClassify(profiles,sentence,8)
         if language!="" && language!=wholeLanguage
             return true
