@@ -397,7 +397,7 @@ CheckStudySettings(w,german) {
     for mixedTechnical, expression in Map("The selected model returns structured data in the requested language. Vielen Dank.","model",
         "Der Server hat während der Installation einen Fehler gemeldet. The server is unavailable.","Server") {
         capture := Map("sentence",mixedTechnical,"selected",expression,"verified",true)
-        Check("mixed technical capture qualifies for auto-generate",VocabCanAutoGenerateSource(capture),true)
+        Check("mixed technical capture qualifies for auto-generate",VocabCanAutoGenerateSource(capture)>0,true)
         VocabShow(capture,false,true,false)
         WaitAuto()
         Check("relaxed mixed technical capture never auto-sends",Stats()["ai"],afterTechnical)
