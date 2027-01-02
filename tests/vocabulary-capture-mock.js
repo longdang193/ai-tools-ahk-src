@@ -49,6 +49,10 @@ const server = http.createServer((req, res) => {
           res.writeHead(503,{"Content-Type":"application/json"});res.end(JSON.stringify({error:"temporary mining failure"}));return;
         } else if (stats.mineMode === "invalid" && !context.mode) {
           result = {choices: [{message: {content: '{"entries":[]}'}, finish_reason: "stop"}]};
+        } else if (!context.mode && context.source === "Deleted or incomplete Anki mappings no longer block language Settings.") {
+          if (!message.includes("Use English for expression and example, and English for meaning and translation") || !message.includes("same-language paraphrase"))
+            throw new Error("Technical screenshot must route to English-English");
+          result = {choices:[{message:{content:JSON.stringify({entries:[{expression:"incomplete Anki mappings",meaning:"partially configured Anki field mappings",example:context.source,translation:"Deleted or unfinished Anki mappings no longer prevent changing language settings.",source_spans:[{text:"incomplete Anki mappings"}]}]})},finish_reason:"stop"}]};
         } else if (!context.mode && context.source.startsWith("The weary traveler")) {
           result = {choices:[{message:{content:JSON.stringify({entries:[{expression:"traveler",meaning:"a person traveling",example:context.source,translation:"The tired traveler said goodbye to his friends and left before dawn.",source_spans:[{text:"traveler"}]}]})},finish_reason:"stop"}]};
         } else if (!context.mode && context.source.startsWith("In so ")) {

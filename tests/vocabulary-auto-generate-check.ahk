@@ -296,6 +296,7 @@ CheckStudySettings(w,german) {
     Check("late English suffix past 1024 characters abstains",VocabDetectLanguage(mixed),"")
     Check("oversized input abstains",VocabDetectLanguage(mixed mixed mixed),"")
     CheckMixedSentences()
+    CheckCorroboratedTechnicalLanguage()
     before := Stats()["ai"]
     Check("capture language label hidden",w["language"].Visible,false)
     VocabSettings()
@@ -363,10 +364,24 @@ CheckStudySettings(w,german) {
     Check("one extra AI request for new source",Stats()["ai"],before+2)
     VocabGenerate(false), WaitAuto()
     Check("same profile/source reuses cache",Stats()["ai"],before+2)
+    ; Exact Settings screenshot regression: English wins with high coverage,
+    ; but the prior uniform 0.30 score margin rejected its technical wording.
+    technical := "Deleted or incomplete Anki mappings no longer block language Settings."
+    VocabShow(Map("sentence",technical,"selected","mappings","verified",false),false,false,false)
+    Check("manual technical capture does not send before Generate",Stats()["ai"],before+2)
+    VocabGenerate(false), WaitAuto()
+    Check("corroborated technical capture produces one request",Stats()["ai"],before+3)
+    Check("technical screenshot text sent verbatim",Stats()["lastMine"]["source"],technical)
+    Check("technical screenshot routes to English",w["resultLanguage"],"English")
+    Check("technical screenshot uses English-English prompt",InStr(Stats()["lastPrompt"],"Use English for expression and example, and English for meaning and translation")>0,true)
+    Check("technical screenshot keeps exact original example",w["rows"][1]["example"],technical)
+    VocabGenerate(false), WaitAuto()
+    afterTechnical := Stats()["ai"]
+    Check("technical capture cache unchanged",afterTechnical,before+3)
     _vocabState["autoGenerate"] := true
     VocabShow(Map("sentence","Gift","selected","Gift","verified",true),false,true,false)
     WaitAuto()
-    Check("ambiguous verified capture never auto-sends",Stats()["ai"],before+2)
+    Check("ambiguous verified capture never auto-sends",Stats()["ai"],afterTechnical)
     Check("language uncertainty visible",InStr(w["status"].Text,"Language uncertain")>0,true)
     ; A verified subtitle may join sentence punctuation directly to the
     ; following English one-letter pronoun. Route detection must abstain
@@ -374,17 +389,68 @@ CheckStudySettings(w,german) {
     mixedNoSpace := "Ich habe das Buch gestern gelesen.I am very tired."
     VocabShow(Map("sentence",mixedNoSpace,"selected","Buch","verified",true),false,true,false)
     WaitAuto()
-    Check("one-letter mixed boundary never auto-sends",Stats()["ai"],before+2)
+    Check("one-letter mixed boundary never auto-sends",Stats()["ai"],afterTechnical)
     Check("one-letter mixed boundary retains exact original",w["source"].Value,mixedNoSpace)
     Check("one-letter mixed boundary requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
+    ; Weak foreign constituents previously escaped the strict sentence veto,
+    ; then the relaxed half scores enabled an unsolicited request.
+    for mixedTechnical, expression in Map("The selected model returns structured data in the requested language. Vielen Dank.","model",
+        "Der Server hat während der Installation einen Fehler gemeldet. The server is unavailable.","Server") {
+        capture := Map("sentence",mixedTechnical,"selected",expression,"verified",true)
+        Check("mixed technical capture qualifies for auto-generate",VocabCanAutoGenerateSource(capture)>0,true)
+        VocabShow(capture,false,true,false)
+        WaitAuto()
+        Check("relaxed mixed technical capture never auto-sends",Stats()["ai"],afterTechnical)
+        Check("relaxed mixed capture retains exact original",w["source"].Value,mixedTechnical)
+        Check("relaxed mixed capture requests fixed choice",InStr(w["status"].Text,"Language uncertain")>0,true)
+    }
     study["pairs"].Delete("English")
     VocabShow(Map("sentence",english,"selected","traveler","verified",true),false,true,false)
     WaitAuto()
-    Check("single enabled pair still abstains for disabled English",Stats()["ai"],before+2)
+    Check("single enabled pair still abstains for disabled English",Stats()["ai"],afterTechnical)
+    Check("confidently disabled language status distinguishes uncertainty",InStr(w["status"].Text,"Detected English is not enabled")>0,true)
+    Check("corroborated text identifying disabled English also abstains",VocabStudyRoute(_vocabState,technical)["target"],"")
+    Check("disabled technical route preserves detected language",VocabStudyRoute(_vocabState,technical)["detected"],"English")
     study["mode"] := "German"
     Check("explicit fixed override available",VocabStudyRoute(_vocabState,english)["target"],"German")
     _vocabState["autoGenerate"] := false
     CheckStaleMappingSettings(w)
+}
+
+CheckCorroboratedTechnicalLanguage() {
+    ; Preserve high-confidence original behavior, add a corroborated path only
+    ; for longer high-coverage texts, and keep unsupported profiles competing.
+    profiles := VocabLanguageModel()
+    technical := "Deleted or incomplete Anki mappings no longer block language Settings."
+    normalized := Trim(RegExReplace(StrLower(VocabNfc(technical)),"[^\p{L}\p{M}]+"," "))
+    Check("original strict whole threshold abstains screenshot",VocabModelClassify(profiles,normalized,8),"")
+    for sentence in [technical,"The new configuration uses separate learning profiles for different languages.",
+        "The selected model returns structured data in the requested language.","The network adapter was disconnected during installation.","The recipe requires fresh tomatoes, onions and olive oil."]
+        Check("corroborated longer English passage",VocabDetectLanguage(sentence),"English")
+    Check("corroborated German passage",VocabDetectLanguage("Die Bibliothek enthält historische Dokumente und Fotografien."),"German")
+    Check("single technical sentence with trailing whitespace",VocabDetectLanguage(technical " `n"),"English")
+    ; Short uncertain phrases and longer technical foreign sentences can be
+    ; individually below the strict margin yet still pass both blended halves.
+    for mixed in ["The selected model returns structured data in the requested language. Vielen Dank.",
+        "Der Server hat während der Installation einen Fehler gemeldet. The server is unavailable.",
+        "Die Pflegekraft versorgt die Wunde und achtet auf die Vitalzeichen. De software detecteert automatisch de taal van de invoer.",
+        technical " Alles in Ordnung.", "Alles in Ordnung. " technical,
+        RTrim(technical,".") "; Alles in Ordnung.", RTrim(technical,".") "`nAlles in Ordnung.",
+        RTrim(technical,".") ".Alles in Ordnung."]
+        Check("relaxed path abstains for multiple source segments",VocabDetectLanguage(mixed),"")
+    Check("ordinary short English still detects",VocabDetectLanguage("I am very tired."),"English")
+    Check("ordinary short German still detects",VocabDetectLanguage("Das ist eine gute Idee."),"German")
+    ; Never pick enabled English/German merely because Norwegian, Danish or
+    ; another unsupported profile scores close. Include technical loanwords.
+    for sentence in ["Den nye versjonen beholder alle eksisterende innstillinger og preferanser.",
+        "Den valgte modellen returnerer strukturerte data på det angitte språket.","Installer den nye versjonen og restart Anki etterpå.",
+        "Du kan endre standardinnstillingene i Settings.","Slettede eller ufuldstændige indstillinger blokerer ikke længere for sproget.",
+        "Anki mappings er ikke længere tilgængelige i sprogindstillingerne.","Den valda modellen returnerar strukturerade data på det begärda språket.",
+        "De volgende versie behoudt alle bestaande instellingen.","Versi terbaru mempertahankan semua pengaturan dan preferensi yang ada.",
+        "O modelo selecionado retorna dados estruturados no idioma solicitado.",
+        "Anki Settings","Gift","Reset password","Ich habe das Buch gestern gelesen. We can talk later.",
+        "The language profile is not enabled. Velg språket i innstillingene."]
+        Check("unsupported, ambiguous or mixed text still abstains",VocabDetectLanguage(sentence),"")
 }
 
 CheckMixedSentences() {
