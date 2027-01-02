@@ -1010,7 +1010,9 @@ VocabGenerate(manual, forceRefresh := false) {
         w["generationRoute"] := route
     }
     if route["target"]="" {
-        w["status"].Text := "Language uncertain or not enabled. Choose a learning language in Settings."
+        detected := route.Get("detected","")
+        w["status"].Text := detected!="" ? "Detected " detected " is not enabled. Enable it or choose a fixed language in Settings."
+            : "Language uncertain or unsupported. Choose a fixed learning language in Settings."
         return
     }
     w["generationRoute"] := route

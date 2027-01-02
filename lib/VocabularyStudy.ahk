@@ -67,13 +67,12 @@ VocabStudyFixed(study) => study["mode"]="Automatic" ? study["default"] : study["
 
 VocabStudyRoute(state, source := "", ask := false, image := false) {
     study := VocabStudy(state)
-    target := VocabStudyFixed(study)
+    target := VocabStudyFixed(study), detected := ""
     if study["mode"]="Automatic" && !ask && !image {
-        target := VocabDetectLanguage(source)
-        if !study["pairs"].Has(target)
-            target := ""
+        detected := VocabDetectLanguage(source)
+        target := study["pairs"].Has(detected) ? detected : ""
     }
-    return Map("target",target,"translation",target=""?"":study["pairs"][target],"focus",VocabFocusInstructions(study))
+    return Map("target",target,"translation",target=""?"":study["pairs"][target],"focus",VocabFocusInstructions(study),"detected",detected)
 }
 
 VocabFocusInstructions(study) {
@@ -147,8 +146,9 @@ VocabNfc(text) {
     return size>0 ? StrGet(normalizedBuffer,size,"UTF-16") : text
 }
 
-VocabModelClassify(profiles, normalized, minimum) {
-    if StrLen(RegExReplace(normalized,"[^\p{L}]"))<minimum || !InStr(normalized," ")
+VocabModelEvidence(profiles, normalized, minimum) {
+    letters := StrLen(RegExReplace(normalized,"[^\p{L}]"))
+    if letters<minimum || !InStr(normalized," ")
         return ""
     text := " " normalized " ", grams := Map(), total := 0
     grams.CaseSense := "On"
@@ -171,8 +171,14 @@ VocabModelClassify(profiles, normalized, minimum) {
         else if score>second
             second := score
     }
-    return first-second>=0.30 && coverage>=0.55 ? best : ""
+    return Map("code",best,"margin",first-second,"coverage",coverage,"letters",letters)
 }
+
+VocabModelPick(evidence, margin := 0.30, coverage := 0.55) {
+    return IsObject(evidence) && evidence["margin"]>=margin && evidence["coverage"]>=coverage ? evidence["code"] : ""
+}
+
+VocabModelClassify(profiles, normalized, minimum) => VocabModelPick(VocabModelEvidence(profiles,normalized,minimum))
 
 VocabJoinWords(words, start, end) {
     text := ""
@@ -253,7 +259,23 @@ VocabDetectLanguageChecked(raw) {
     if !IsObject(profiles)
         return ""
     names := Map("de","German","en","English","vi","Vietnamese","fr","French","es","Spanish","it","Italian")
-    result := VocabModelClassify(profiles,normalized,8)
+    words := StrSplit(normalized," "), whole := VocabModelEvidence(profiles,normalized,8), result := VocabModelPick(whole)
+    corroborate := false
+    if result="" && latin>=30 && words.Length>=6 {
+        ; Technical/domain-specific passages can have a smaller winner margin
+        ; despite high coverage and agreement across the passage. Permit a
+        ; weaker whole score only with independent agreement from both halves.
+        ; All model languages (including unsupported ones) still compete;
+        ; never select a runner-up merely because it is enabled in Settings.
+        candidate := VocabModelPick(whole,0.12,0.70)
+        ; This lower margin was calibrated for English/German only. Keep the
+        ; strict path for other languages rather than widening acceptance for
+        ; close unsupported-language rivals without equivalent validation.
+        if candidate="en" || candidate="de" {
+            result := candidate
+            corroborate := true
+        }
+    }
     if !names.Has(result)
         return ""
     ; Check independently confident sentences before halves and word windows.
@@ -261,12 +283,17 @@ VocabDetectLanguageChecked(raw) {
     ; diluted when a word window straddles the language switch.
     if VocabConflictingSentence(profiles,original,result)
         return ""
-    words := StrSplit(normalized," ")
     if words.Length>=4 {
         half := Floor(words.Length/2)
-        left := VocabModelClassify(profiles,VocabJoinWords(words,1,half),5)
-        right := VocabModelClassify(profiles,VocabJoinWords(words,half+1,words.Length),5)
+        leftEvidence := VocabModelEvidence(profiles,VocabJoinWords(words,1,half),5)
+        rightEvidence := VocabModelEvidence(profiles,VocabJoinWords(words,half+1,words.Length),5)
+        left := VocabModelPick(leftEvidence), right := VocabModelPick(rightEvidence)
         if left!="" && right!="" && left!=right
+            return ""
+        ; The fallback is not permission to guess from a single strong half.
+        ; Both must still prefer the same language with adequate text/coverage.
+        if corroborate && (VocabModelPick(leftEvidence,0.05,0.65)!=result || VocabModelPick(rightEvidence,0.05,0.65)!=result
+            || leftEvidence["letters"]<12 || rightEvidence["letters"]<12)
             return ""
     }
     if words.Length>=12 {
